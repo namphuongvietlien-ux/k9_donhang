@@ -7,10 +7,12 @@ import {
   useState,
 } from "react";
 import {
+  Camera,
   Download,
   Loader2,
   RefreshCw,
 } from "lucide-react";
+import BarcodeScanner from "@/components/admin/BarcodeScanner";
 import { useWarehouses, warehouseLabel as formatWhLabel } from "@/hooks/useWarehouses";
 import { useStoreScope } from "@/hooks/useStoreScope";
 import { useProducts } from "@/hooks/useProducts";
@@ -173,6 +175,7 @@ const CreateWarehouseOrderForm = forwardRef<
   );
   const [destWh, setDestWh] = useState(() => initialDraft?.destWh || "");
   const [scan, setScan] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [lines, setLines] = useState<CartLine[]>(
     () =>
       (Array.isArray(initialDraft?.lines) ? initialDraft!.lines : []).map(
@@ -444,24 +447,54 @@ const CreateWarehouseOrderForm = forwardRef<
     scanRef.current?.focus();
   };
 
-  const handleScanKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    const raw = scan.trim();
+  const applyScannedCode = (rawCode: string) => {
+    const raw = String(rawCode || "").trim();
     if (!raw) return;
-    if (exactScanHit) {
-      addProduct(exactScanHit, raw);
+    setScan(raw);
+    const q = normalizeOrderCodeText(raw);
+    const exact =
+      catalogList.find((p) => {
+        const score = scoreCatalogItem(p, raw);
+        return score >= 2000;
+      }) ||
+      (q
+        ? catalogList.find((p) => {
+            const bc = normalizeOrderCodeText(p.barcode || "");
+            const bc2 = normalizeOrderCodeText(p.barcode_2 || "");
+            const slug = normalizeOrderCodeText(p.slug || "");
+            return bc === q || bc2 === q || slug === q;
+          })
+        : null);
+    if (exact) {
+      addProduct(exact, raw);
       return;
     }
-    if (suggestions.length === 1) {
-      addProduct(suggestions[0], raw);
+    const ranked = filterCatalogSuggestions(catalogList, raw, 8);
+    if (ranked.length === 1) {
+      addProduct(ranked[0], raw);
       return;
     }
-    if (suggestions[0] && scoreCatalogItem(suggestions[0], scan) >= 1200) {
-      addProduct(suggestions[0], raw);
+    if (ranked[0] && scoreCatalogItem(ranked[0], raw) >= 1200) {
+      addProduct(ranked[0], raw);
       return;
     }
     addCustomSku(raw);
+  };
+
+  const handleScanKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    applyScannedCode(scan);
+  };
+
+  const handleCameraDetected = (code: string) => {
+    setCameraOpen(false);
+    applyScannedCode(code);
+    toast({
+      title: "Đã quét mã",
+      description: code,
+    });
+    requestAnimationFrame(() => scanRef.current?.focus());
   };
 
   const setQty = (key: string, qty: number) => {
@@ -705,6 +738,20 @@ const CreateWarehouseOrderForm = forwardRef<
         </div>
       </div>
 
+      {cameraOpen && (
+        <BarcodeScanner
+          onDetected={handleCameraDetected}
+          onClose={() => {
+            setCameraOpen(false);
+            requestAnimationFrame(() => scanRef.current?.focus());
+          }}
+          onManual={() => {
+            setCameraOpen(false);
+            requestAnimationFrame(() => scanRef.current?.focus());
+          }}
+        />
+      )}
+
       <div className="border rounded-lg p-4 space-y-3 bg-card relative">
         <div className="flex flex-wrap gap-2 items-end">
           <ProductSearchInput
@@ -717,7 +764,7 @@ const CreateWarehouseOrderForm = forwardRef<
             }
             hint={
               <p className="text-[11px] text-muted-foreground">
-                Quét khớp → +1. Không tìm thấy → thêm dòng{" "}
+                Camera hoặc súng quét khớp → +1. Không tìm thấy → thêm dòng{" "}
                 <strong>Lỗi Mã</strong> (không chặn lưu).
               </p>
             }
@@ -779,6 +826,15 @@ const CreateWarehouseOrderForm = forwardRef<
               );
             }}
           />
+          <Button
+            type="button"
+            variant="default"
+            className="h-11 shrink-0 font-semibold"
+            onClick={() => setCameraOpen(true)}
+          >
+            <Camera className="mr-2 h-4 w-4" />
+            Quét camera
+          </Button>
           <Button
             type="button"
             variant="outline"
