@@ -2068,8 +2068,8 @@ interface ProductSelectionDialogProps {
   products: Array<{
     id: string;
     name: string;
-    price: number;
-    stock_quantity: number;
+    price?: number;
+    stock_quantity?: number;
   }>;
   onAddItems: (data: {
     orderId: string;

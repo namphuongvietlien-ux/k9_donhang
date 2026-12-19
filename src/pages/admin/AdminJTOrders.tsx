@@ -330,9 +330,10 @@ const AdminJTOrders = () => {
           </CardHeader>
           <CardContent>
             <AdminSearchBar
-              searchQuery={searchQuery}
+              searchValue={searchQuery}
               onSearchChange={setSearchQuery}
               filters={searchFilters}
+              activeFilters={{ status: statusFilter }}
               onFilterChange={(key, value) => {
                 if (key === "status") setStatusFilter(value);
               }}
@@ -409,6 +410,7 @@ const AdminJTOrders = () => {
                 <AdminPagination
                   currentPage={currentPage}
                   totalPages={Math.ceil(filteredOrders.length / itemsPerPage)}
+                  totalItems={filteredOrders.length}
                   onPageChange={setCurrentPage}
                   itemsPerPage={itemsPerPage}
                   onItemsPerPageChange={setItemsPerPage}
@@ -627,8 +629,8 @@ interface ProductSelectionDialogProps {
   products: Array<{
     id: string;
     name: string;
-    price: number;
-    stock_quantity: number;
+    price?: number;
+    stock_quantity?: number;
   }>;
   onAddItems: (data: {
     orderId: string;

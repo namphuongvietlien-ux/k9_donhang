@@ -1,141 +1,194 @@
-/**
- * Gợi ý tìm SP — port GAS filterProducts / getSearchScore.
- * Ưu tiên mã hàng (slug) / Parent_SKU trước tên & mã vạch.
- */
-import { normalizeOrderCodeText } from "@/lib/packingWindows";
-
-export type CatalogSearchItem = {
+export interface CatalogSearchItem {
   id: string;
   name: string;
   slug: string;
+  barcode: string | null;
+  barcode_2?: string | null;
+  unit: string | null;
+  unit_2?: string | null;
+  unit_2_ratio?: number | null;
+  price?: number;
+  parent_sku?: string | null;
+  is_new?: boolean;
+  is_locked?: boolean;
+  is_out_stock?: boolean;
+}
+
+export type CatalogMatchFields = {
+  name?: string | null;
+  slug?: string | null;
   barcode?: string | null;
   barcode_2?: string | null;
-  unit?: string | null;
-  parent_sku?: string | null;
 };
 
-function fold(s: string) {
-  return s
+function foldSearchText(s: string): string {
+  return String(s || "")
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
-/** Điểm khớp — mã hàng exact cao hơn mã vạch để ưu tiên hiện trước khi gõ MH */
-export function scoreCatalogItem(p: CatalogSearchItem, q: string): number {
-  if (!q) return 0;
-  const qf = fold(q);
-  const qc = normalizeOrderCodeText(q);
-  if (!qc && !qf) return 0;
+function foldCode(s: string): string {
+  return String(s || "")
+    .trim()
+    .normalize("NFC")
+    .toUpperCase();
+}
 
-  const slug = normalizeOrderCodeText(p.slug);
-  const parent = normalizeOrderCodeText(p.parent_sku || "");
-  const barcode = normalizeOrderCodeText(p.barcode || "");
-  const barcode2 = normalizeOrderCodeText(p.barcode_2 || "");
-  const nameF = fold(p.name || "");
+function barcodeDigits(s: string | null | undefined): string {
+  return String(s || "").replace(/\D/g, "");
+}
 
-  let score = 0;
+function itemBarcodes(item: CatalogMatchFields): string[] {
+  return [barcodeDigits(item.barcode), barcodeDigits(item.barcode_2)].filter(
+    Boolean,
+  );
+}
 
-  // Mã hàng / Parent — ưu tiên tuyệt đối khi gõ MH
-  if (slug && qc) {
-    if (slug === qc) score = Math.max(score, 2200);
-    else if (slug.startsWith(qc)) score = Math.max(score, 1800);
-    else if (qc.length >= 4 && slug.includes(qc)) score = Math.max(score, 900);
-  }
-  if (parent && qc) {
-    if (parent === qc) score = Math.max(score, 2000);
-    else if (parent.startsWith(qc)) score = Math.max(score, 1600);
-    else if (qc.length >= 4 && parent.includes(qc)) score = Math.max(score, 800);
-  }
+export function isSixDigitQuery(query: string): boolean {
+  return /^\d{6}$/.test((query || "").trim());
+}
 
-  // Mã vạch
-  if (barcode && qc) {
-    if (barcode === qc) score = Math.max(score, 2100);
-    else if (qc.length >= 6 && barcode.startsWith(qc)) score = Math.max(score, 950);
-    else if (qc.length >= 6 && barcode.endsWith(qc)) score = Math.max(score, 880);
-    else if (qc.length >= 6 && barcode.includes(qc)) score = Math.max(score, 520);
-  }
-  if (barcode2 && qc) {
-    if (barcode2 === qc) score = Math.max(score, 2050);
-    else if (qc.length >= 6 && barcode2.includes(qc)) score = Math.max(score, 500);
-  }
-
-  // Tên
-  if (qf && nameF) {
-    if (nameF === qf) score = Math.max(score, 1000);
-    else if (nameF.startsWith(qf)) score = Math.max(score, 650);
-    else if (nameF.includes(qf)) score = Math.max(score, 280);
-  }
-
-  return score;
+function preferNewerSku(a: CatalogSearchItem, b: CatalogSearchItem): number {
+  return foldCode(b.slug).length - foldCode(a.slug).length;
 }
 
 /**
- * GAS: nếu từ khóa là prefix mã SP / Parent → chỉ hiện family đó trước.
+ * Điểm xếp hạng: exact mã/tên > 6 số cuối vạch > prefix vạch > tên > mã hàng.
+ * 6 số chỉ cộng điểm khi đúng đuôi barcode — không khớp giữa chuỗi.
  */
-export function filterCatalogSuggestions<T extends CatalogSearchItem>(
-  catalog: T[],
+export function scoreCatalogItem(
+  item: CatalogMatchFields,
   query: string,
-  limit = 12,
-): T[] {
-  const q = String(query || "").trim();
-  if (!q || !catalog.length) return [];
+): number {
+  const raw = (query || "").trim();
+  if (!raw) return 0;
 
-  const qc = normalizeOrderCodeText(q);
-  const qf = fold(q);
+  const qFold = foldSearchText(raw);
+  const qCode = foldCode(raw);
+  const qDigits = barcodeDigits(raw);
+  const slug = foldCode(item.slug);
+  const name = foldSearchText(item.name);
+  const codes = itemBarcodes(item);
 
-  const codePrefixHits: T[] = [];
-  if (qc.length >= 2) {
-    for (const it of catalog) {
-      const mh = normalizeOrderCodeText(it.slug);
-      const parent = normalizeOrderCodeText(it.parent_sku || "");
-      if (
-        (mh && mh.startsWith(qc)) ||
-        (parent && parent.startsWith(qc))
-      ) {
-        codePrefixHits.push(it);
-      }
-    }
+  if (codes.includes(qDigits) && qDigits.length >= 6) return 120;
+  if (qCode && slug === qCode) return 110;
+  if (qFold && name === qFold) return 100;
+
+  if (/^\d{6}$/.test(qDigits) && qDigits === raw.trim()) {
+    if (codes.some((bc) => bc.endsWith(qDigits))) return 80;
+    return 0;
   }
 
-  const pool = codePrefixHits.length ? codePrefixHits : catalog;
-  const scored = pool
-    .map((it) => {
-      let score = scoreCatalogItem(it, q);
-      // Family theo mã: vẫn hiện dù điểm phụ thấp
-      if (codePrefixHits.length && score <= 0) score = 700;
-      return { it, score };
-    })
-    .filter((x) => x.score > 0)
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      const sa = normalizeOrderCodeText(a.it.slug);
-      const sb = normalizeOrderCodeText(b.it.slug);
-      if (sa !== sb) return sa.localeCompare(sb, "en");
-      return String(a.it.name || "").localeCompare(String(b.it.name || ""), "vi");
+  if (qDigits.length >= 4 && /^\d+$/.test(raw)) {
+    if (codes.some((bc) => bc.startsWith(qDigits))) return 60;
+    if (codes.some((bc) => bc.endsWith(qDigits))) return 55;
+  }
+
+  if (qFold && name.startsWith(qFold)) return 40;
+  if (qFold && name.includes(qFold)) return 20;
+  if (qCode && slug.includes(qCode)) return 10;
+  return 0;
+}
+
+export function matchesCatalogQuery(
+  item: CatalogMatchFields,
+  query: string,
+): boolean {
+  return scoreCatalogItem(item, query) > 0;
+}
+
+export function filterCatalogSuggestions(
+  items: CatalogSearchItem[],
+  query: string,
+  limit: number = 12,
+): CatalogSearchItem[] {
+  const raw = (query || "").trim();
+  if (!raw) return [];
+
+  const qFold = foldSearchText(raw);
+  const qCode = foldCode(raw);
+  const qDigits = barcodeDigits(raw);
+  const six = /^\d{6}$/.test(raw);
+
+  const exactMatches = items.filter((p) => {
+    const slug = foldCode(p.slug);
+    const name = foldSearchText(p.name);
+    const codes = itemBarcodes(p);
+    if (qDigits.length >= 6 && codes.includes(qDigits)) return true;
+    if (qCode && slug === qCode) return true;
+    if (qFold && name === qFold) return true;
+    return false;
+  });
+
+  if (exactMatches.length > 0) {
+    exactMatches.sort((a, b) => {
+      const d = scoreCatalogItem(b, raw) - scoreCatalogItem(a, raw);
+      return d !== 0 ? d : preferNewerSku(a, b);
     });
-
-  const seen = new Set<string>();
-  const out: T[] = [];
-  for (const { it } of scored) {
-    const key = `${normalizeOrderCodeText(it.slug)}|${normalizeOrderCodeText(it.unit || "")}|${normalizeOrderCodeText(it.barcode || "")}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(it);
-    if (out.length >= limit) break;
+    return exactMatches.slice(0, limit);
   }
 
-  // Fallback tên khi pool mã trống nhưng user gõ chữ
-  if (!out.length && qf.length >= 2 && codePrefixHits.length === 0) {
-    return catalog
-      .map((it) => ({ it, score: scoreCatalogItem(it, q) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit)
-      .map((x) => x.it);
+  const results = items.filter((p) => {
+    const slug = foldCode(p.slug);
+    const name = foldSearchText(p.name);
+    const codes = itemBarcodes(p);
+
+    if (six) {
+      return codes.some((bc) => bc.endsWith(qDigits));
+    }
+
+    if (/^\d+$/.test(raw) && qDigits.length >= 4) {
+      return codes.some(
+        (bc) => bc.startsWith(qDigits) || bc.endsWith(qDigits),
+      );
+    }
+
+    return (
+      (qFold && name.includes(qFold)) ||
+      (qCode && slug.includes(qCode)) ||
+      (qDigits.length >= 4 &&
+        codes.some((bc) => bc.startsWith(qDigits) || bc.endsWith(qDigits)))
+    );
+  });
+
+  results.sort((a, b) => {
+    const scoreA = scoreCatalogItem(a, raw);
+    const scoreB = scoreCatalogItem(b, raw);
+    if (scoreA === scoreB) return preferNewerSku(a, b);
+    return scoreB - scoreA;
+  });
+
+  return results.slice(0, limit);
+}
+
+export function resolveCatalogScan(
+  items: CatalogSearchItem[],
+  query: string,
+): { hit: CatalogSearchItem | null; ambiguous: boolean; skus: string[] } {
+  const raw = (query || "").trim();
+  if (!raw) return { hit: null, ambiguous: false, skus: [] };
+
+  const qCode = foldCode(raw);
+  const qDigits = barcodeDigits(raw);
+  const six = /^\d{6}$/.test(raw);
+
+  const matches = items.filter((p) => {
+    const slug = foldCode(p.slug);
+    const codes = itemBarcodes(p);
+    if (qCode && slug === qCode) return true;
+    if (qDigits.length >= 8 && codes.includes(qDigits)) return true;
+    if (six) return codes.some((bc) => bc.endsWith(qDigits));
+    return qDigits.length >= 6 && codes.includes(qDigits);
+  });
+
+  if (matches.length > 0) {
+    matches.sort(preferNewerSku);
+    return { hit: matches[0], ambiguous: false, skus: [matches[0].slug] };
   }
 
-  return out;
+  return { hit: null, ambiguous: false, skus: [] };
 }

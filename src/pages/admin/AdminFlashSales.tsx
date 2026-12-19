@@ -343,6 +343,7 @@ const AdminFlashSales = () => {
                     <AdminPagination
                       currentPage={currentPage}
                       totalPages={totalPages}
+                      totalItems={filteredFlashSales.length}
                       onPageChange={setCurrentPage}
                       itemsPerPage={itemsPerPage}
                       onItemsPerPageChange={setItemsPerPage}

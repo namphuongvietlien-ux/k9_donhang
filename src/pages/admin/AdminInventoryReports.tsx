@@ -130,19 +130,21 @@ const AdminInventoryReports = () => {
           }
         });
 
-        const movementReport: StockMovement[] = Object.entries(grouped).map(([date, data]) => ({
+        const inbound: StockMovement[] = Object.entries(grouped).map(([date, data]) => ({
           date,
-          type: "in" as const,
+          type: "in",
           quantity: data.in,
           value: data.inValue,
-        })).concat(
-          Object.entries(grouped).map(([date, data]) => ({
-            date,
-            type: "out" as const,
-            quantity: data.out,
-            value: data.outValue,
-          }))
-        ).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        }));
+        const outbound: StockMovement[] = Object.entries(grouped).map(([date, data]) => ({
+          date,
+          type: "out",
+          quantity: data.out,
+          value: data.outValue,
+        }));
+        const movementReport: StockMovement[] = inbound
+          .concat(outbound)
+          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
         setMovementData(movementReport);
       }

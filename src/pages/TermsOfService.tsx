@@ -125,7 +125,7 @@ const TermsOfService = () => {
                   <section key={index}>
                     <h2 className="text-2xl font-bold mb-4">{section.title}</h2>
                     <RichTextContent 
-                      htmlContent={section.content} 
+                      content={section.content} 
                       className="text-muted-foreground leading-relaxed"
                     />
                   </section>

@@ -193,9 +193,10 @@ const AdminInventory = () => {
           </CardHeader>
           <CardContent>
             <AdminSearchBar
-              searchQuery={searchQuery}
+              searchValue={searchQuery}
               onSearchChange={setSearchQuery}
               filters={searchFilters}
+              activeFilters={{ category: categoryFilter, warning: warningFilter }}
               onFilterChange={(key, value) => {
                 if (key === "category") setCategoryFilter(value);
                 if (key === "warning") setWarningFilter(value);

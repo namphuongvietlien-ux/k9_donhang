@@ -179,7 +179,14 @@ const AdminReviews = () => {
                   className="pl-10"
                 />
               </div>
-              <Select value={filterStatus} onValueChange={(value: string) => setFilterStatus(value)}>
+              <Select
+                value={filterStatus}
+                onValueChange={(value) => {
+                  if (value === "all" || value === "approved" || value === "pending") {
+                    setFilterStatus(value);
+                  }
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue placeholder="Trạng thái" />
                 </SelectTrigger>
@@ -189,7 +196,21 @@ const AdminReviews = () => {
                   <SelectItem value="pending">Chờ phê duyệt</SelectItem>
                 </SelectContent>
               </Select>
-              <Select value={filterRating} onValueChange={(value: string) => setFilterRating(value)}>
+              <Select
+                value={filterRating}
+                onValueChange={(value) => {
+                  if (
+                    value === "all" ||
+                    value === "1" ||
+                    value === "2" ||
+                    value === "3" ||
+                    value === "4" ||
+                    value === "5"
+                  ) {
+                    setFilterRating(value);
+                  }
+                }}
+              >
                 <SelectTrigger>
                   <SelectValue placeholder="Đánh giá" />
                 </SelectTrigger>

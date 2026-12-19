@@ -12,6 +12,10 @@ export interface Product {
   unit_name?: string;
   unit_2?: string | null;
   barcode_2?: string | null;
+  /** 1 unit_2 = unit_2_ratio × unit (KiotViet "Tỷ lệ quy đổi") */
+  unit_2_ratio?: number | null;
+  /** Giá bán riêng của unit_2 — không suy ra từ price × tỷ lệ */
+  price_2?: number | null;
   price?: number;
   original_price?: number | null;
   image_url?: string | null;
@@ -32,6 +36,12 @@ export interface Product {
   is_new?: boolean;
   is_out_stock?: boolean;
   is_locked?: boolean;
+  /** THUOC (gồm VT y tế) | HANG_HOA | DICH_VU */
+  category_group?: string | null;
+  /** 2 ký tự ngành từ SKU 10 ký tự (TA/VS/YT…) */
+  sku_industry?: string | null;
+  /** 2 ký tự chi tiết từ SKU 10 ký tự (HA/PA/TH…) */
+  sku_detail?: string | null;
   [key: string]: any;
 }
 
@@ -42,18 +52,13 @@ export function useProducts() {
     error: queryError,
     refetch,
   } = useQuery({
-    queryKey: ["shared-products-list"],
+    queryKey: ["shared-products-list", "sku-groups"],
     queryFn: async () => {
       let allData: any[] = [];
       let from = 0;
       const step = 1000;
       let fetchMore = true;
-
-      // Vòng lặp tải dữ liệu cuốn chiếu để vượt qua giới hạn 1000 dòng của Supabase
-      while (fetchMore) {
-        const { data, error } = await supabase
-          .from("products" as never)
-          .select(`
+      const baseSelect = `
             id,
             name,
             slug,
@@ -62,6 +67,8 @@ export function useProducts() {
             unit_name,
             unit_2,
             barcode_2,
+            unit_2_ratio,
+            price_2,
             price,
             original_price,
             image_url,
@@ -81,12 +88,38 @@ export function useProducts() {
             created_at,
             is_new,
             is_out_stock,
-            is_locked
-          `)
+            is_locked,
+            category_group`;
+      let select = `${baseSelect},
+            sku_industry,
+            sku_detail
+          `;
+
+      // Vòng lặp tải dữ liệu cuốn chiếu để vượt qua giới hạn 1000 dòng của Supabase
+      while (fetchMore) {
+        const { data, error } = await supabase
+          .from("products" as never)
+          .select(select)
+          // Bắt buộc có khóa phụ DUY NHẤT (id): `name` bị trùng ở ~2.7k dòng,
+          // phân trang theo cột không duy nhất làm Postgres trả thứ tự khác nhau
+          // giữa các trang → mất dòng ở ranh giới trang (VD mất hẳn TAC1073,
+          // khiến quét mã vạch 8850477016996 ra nhầm SKU khác).
           .order("name", { ascending: true })
+          .order("id", { ascending: true })
           .range(from, from + step - 1);
 
         if (error) {
+          if (
+            /sku_industry|sku_detail/i.test(error.message || "") &&
+            select.includes("sku_industry")
+          ) {
+            select = `${baseSelect}
+          `;
+            allData = [];
+            from = 0;
+            fetchMore = true;
+            continue;
+          }
           console.error("Error fetching products:", error);
           throw error;
         }
