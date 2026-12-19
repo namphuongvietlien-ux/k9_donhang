@@ -60,6 +60,14 @@ export function assertLineFitsOrderKind(
   return { ok: false, message: ORDER_KIND_MIX_MESSAGE };
 }
 
+/** `strict: false` không thu hẹp union theo `ok`, nên đọc `message` qua kiểm tra thuộc tính. */
+export function orderKindMixBlockMessage(
+  result: { ok: true } | { ok: false; message: string },
+): string | null {
+  if ("message" in result) return result.message;
+  return null;
+}
+
 export function kindFromPhieuLoai(loai: PhieuLoai): OrderKind {
   return phieuLoaiToKind(loai);
 }

@@ -72,6 +72,7 @@ import {
   isSttLockedOrder,
   lineFitsOrderKind,
   notifyOrderKindMixBlocked,
+  orderKindMixBlockMessage,
 } from "@/lib/orderKindMix";
 import {
   CatalogSuggestItem,
@@ -435,10 +436,11 @@ export default function WarehouseOrderDetail({
       return false;
     }
     const mix = assertLineFitsOrderKind(order?.order_kind, p);
-    if (!mix.ok) {
+    const mixMessage = orderKindMixBlockMessage(mix);
+    if (mixMessage) {
       notifyOrderKindMixBlocked();
       toast({
-        title: mix.message,
+        title: mixMessage,
         variant: "destructive",
       });
       focusScan();
@@ -654,9 +656,10 @@ export default function WarehouseOrderDetail({
       slug,
       name,
     });
-    if (!mix.ok) {
+    const mixMessage = orderKindMixBlockMessage(mix);
+    if (mixMessage) {
       notifyOrderKindMixBlocked();
-      toast({ title: mix.message, variant: "destructive" });
+      toast({ title: mixMessage, variant: "destructive" });
       focusScan();
       return;
     }

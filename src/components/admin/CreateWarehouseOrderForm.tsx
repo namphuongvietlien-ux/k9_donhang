@@ -36,6 +36,7 @@ import {
   assertLineFitsOrderKind,
   lineFitsOrderKind,
   notifyOrderKindMixBlocked,
+  orderKindMixBlockMessage,
 } from "@/lib/orderKindMix";
 import { ProductSearchInput } from "@/components/admin/ProductSearchInput";
 import { OrderItemsGrid } from "@/components/admin/OrderItemsGrid";
@@ -603,14 +604,15 @@ const CreateWarehouseOrderForm = forwardRef<
       return false;
     }
     const mix = assertLineFitsOrderKind(phieuLoaiToKind(target), p);
-    if (!mix.ok) {
+    const mixMessage = orderKindMixBlockMessage(mix);
+    if (mixMessage) {
       const other = target === loai ? suggestLoaiFor(p) : null;
       if (other) {
         suggestOtherTab(p, other, preferredBarcode, qty);
         return false;
       }
       notifyOrderKindMixBlocked();
-      toast({ title: mix.message, variant: "destructive" });
+      toast({ title: mixMessage, variant: "destructive" });
       setScan("");
       scanRef.current?.focus();
       return false;
@@ -723,7 +725,7 @@ const CreateWarehouseOrderForm = forwardRef<
         });
         return false;
       }
-      addProduct(hit, barcode || undefined);
+      addProduct(hit as CatalogHit, barcode || undefined);
       return true;
     },
   }));
@@ -809,15 +811,15 @@ const CreateWarehouseOrderForm = forwardRef<
       return;
     }
     if (exactScan.hit) {
-      addProduct(exactScan.hit, raw);
+      addProduct(exactScan.hit as CatalogHit, raw);
       return;
     }
     if (suggestions.length === 1) {
-      addProduct(suggestions[0], raw);
+      addProduct(suggestions[0] as CatalogHit, raw);
       return;
     }
     if (suggestions[0] && scoreCatalogItem(suggestions[0], scan) >= 1200) {
-      addProduct(suggestions[0], raw);
+      addProduct(suggestions[0] as CatalogHit, raw);
       return;
     }
     if (redirectOldCode(raw)) return;

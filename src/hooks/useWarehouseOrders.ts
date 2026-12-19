@@ -13,7 +13,7 @@ import {
   WAREHOUSE_ORDER_KINDS,
   type OrderKind,
 } from "@/lib/warehouseOrders";
-import { assertLineFitsOrderKind } from "@/lib/orderKindMix";
+import { assertLineFitsOrderKind, orderKindMixBlockMessage } from "@/lib/orderKindMix";
 import {
   buildOrderSkuSignature,
   inferPackingDayFromCreatedAt,
@@ -375,7 +375,8 @@ async function assertOrderLinesFitKind(
       name: line.productName || "",
     };
     const check = assertLineFitsOrderKind(kind, hint);
-    if (!check.ok) throw new Error(check.message);
+    const mixMessage = orderKindMixBlockMessage(check);
+    if (mixMessage) throw new Error(mixMessage);
   }
 }
 

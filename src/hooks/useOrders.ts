@@ -37,7 +37,13 @@ export interface PackingOrder {
   packing_date: string | null;
   packing_shift: string | null;
   duplicate_accepted: boolean;
-  warehouse?: { id: string; code: string; name: string } | null;
+  warehouse?: {
+    id: string;
+    code: string;
+    name: string;
+    short_name?: string | null;
+    print_name?: string | null;
+  } | null;
   order_items?: PackingOrderItem[];
   totalQty: number;
   skuSignature: string;
@@ -139,7 +145,13 @@ function mapPackingRows(
     packing_date: string | null;
     packing_shift: string | null;
     duplicate_accepted: boolean | null;
-    warehouse: { id: string; code: string; name: string } | null;
+    warehouse: {
+      id: string;
+      code: string;
+      name: string;
+      short_name?: string | null;
+      print_name?: string | null;
+    } | null;
     order_items: PackingOrderItem[] | null;
   };
 

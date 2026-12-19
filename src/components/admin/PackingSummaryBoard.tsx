@@ -161,7 +161,7 @@ export default function PackingSummaryBoard({
     }
     for (const o of orders) {
       // 1. Quét cả 2 trường hợp object từ Supabase và lấy fallback tên
-      const wh = o.warehouse || o.warehouses;
+      const wh = o.warehouse;
       const c = wh?.code || wh?.short_name || wh?.name;
 
       if (c && c !== "Q7") {

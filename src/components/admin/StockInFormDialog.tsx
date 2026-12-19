@@ -37,6 +37,7 @@ interface Product {
   name: string;
   unit: string;
   stock_quantity: number;
+  is_active?: boolean;
 }
 
 interface StockInItem {
