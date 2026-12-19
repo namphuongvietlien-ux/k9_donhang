@@ -384,6 +384,8 @@ const AdminNewsletter = () => {
                   <AdminPagination
                     currentPage={page}
                     totalPages={totalPages}
+                    totalItems={data?.total ?? 0}
+                    itemsPerPage={ITEMS_PER_PAGE}
                     onPageChange={setPage}
                   />
                 )}

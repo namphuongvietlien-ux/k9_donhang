@@ -72,6 +72,7 @@ import {
   isSttLockedOrder,
   lineFitsOrderKind,
   notifyOrderKindMixBlocked,
+  orderKindMixBlockMessage,
 } from "@/lib/orderKindMix";
 import {
   CatalogSuggestItem,
@@ -116,6 +117,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
+import { resolveLongSlug, useSkuCodeMappings } from "@/hooks/useSkuCodeMappings";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 import { vi } from "date-fns/locale";
@@ -204,6 +206,7 @@ export default function WarehouseOrderDetail({
     refetch: refetchStock,
   } = useStock(stockWhId);
   const { toast } = useToast();
+  const { mappings: skuCodeMappings } = useSkuCodeMappings();
 
   const [packed, setPacked] = useState<Record<string, number>>({});
   /** Draft SL yêu cầu — chỉ ghi DB khi bấm Lưu xác nhận (tab Quản Lý) */
@@ -433,10 +436,11 @@ export default function WarehouseOrderDetail({
       return false;
     }
     const mix = assertLineFitsOrderKind(order?.order_kind, p);
-    if (!mix.ok) {
+    const mixMessage = orderKindMixBlockMessage(mix);
+    if (mixMessage) {
       notifyOrderKindMixBlocked();
       toast({
-        title: mix.message,
+        title: mixMessage,
         variant: "destructive",
       });
       focusScan();
@@ -652,9 +656,10 @@ export default function WarehouseOrderDetail({
       slug,
       name,
     });
-    if (!mix.ok) {
+    const mixMessage = orderKindMixBlockMessage(mix);
+    if (mixMessage) {
       notifyOrderKindMixBlocked();
-      toast({ title: mix.message, variant: "destructive" });
+      toast({ title: mixMessage, variant: "destructive" });
       focusScan();
       return;
     }
@@ -1025,7 +1030,8 @@ export default function WarehouseOrderDetail({
     const lines: TransferExportLine[] = detail.items
       .filter((it) => (Number(it.sl) || 0) > 0)
       .map((it) => ({
-        maHang: it.parentSku || it.maHang,
+        // Mã cũ (TAM2012…) → mã mới cùng mã vạch, kể cả phiếu đã khóa
+        maHang: resolveLongSlug(skuCodeMappings, it.parentSku || it.maHang),
         maVach: it.maVach || "",
         tenHang: it.tenHang,
         kho: khoXuat,

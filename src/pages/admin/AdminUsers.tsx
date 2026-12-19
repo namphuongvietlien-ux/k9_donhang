@@ -81,7 +81,7 @@ const AdminUsers = () => {
   const [newUserEmail, setNewUserEmail] = useState("");
   const [newUserPassword, setNewUserPassword] = useState("");
   const [newUserFullName, setNewUserFullName] = useState("");
-  const [newUserRole, setNewUserRole] = useState<'super_admin' | 'manager' | 'staff'>('staff');
+  const [newUserRole, setNewUserRole] = useState<'super_admin' | 'manager' | 'staff' | 'admin'>('staff');
   const [newUserWarehouseId, setNewUserWarehouseId] = useState("");
   const [isCreating, setIsCreating] = useState(false);
   const [isAssigning, setIsAssigning] = useState(false);
@@ -367,8 +367,6 @@ const AdminUsers = () => {
         { value: "all", label: "Tất cả" },
         ...roleOptions.map((r) => ({ value: r.value, label: r.label })),
       ],
-      value: roleFilter,
-      onChange: setRoleFilter,
     },
   ];
 
@@ -408,10 +406,9 @@ const AdminUsers = () => {
                   searchValue={searchQuery}
                   onSearchChange={setSearchQuery}
                   filters={searchFilters}
-                  activeFilters={searchFilters.filter((f) => f.value !== "all")}
+                  activeFilters={{ role: roleFilter }}
                   onFilterChange={(key, value) => {
-                    const filter = searchFilters.find((f) => f.key === key);
-                    if (filter) filter.onChange(value);
+                    if (key === "role") setRoleFilter(value);
                   }}
                 />
 

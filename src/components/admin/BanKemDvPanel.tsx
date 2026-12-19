@@ -460,8 +460,8 @@ export default function BanKemDvPanel() {
           dvt,
           unitOptions: unitOpts,
           quantity: 1,
-          unitPrice: kind === "HANG" ? price : 0,
-          serviceFee: kind === "DV" ? price : 0,
+          unitPrice: price,
+          serviceFee: 0,
           lineKind: kind,
         },
         ...prev,
@@ -487,11 +487,11 @@ export default function BanKemDvPanel() {
       return;
     }
     if (exactScan.hit) {
-      addProduct(exactScan.hit);
+      addProduct(exactScan.hit as CatalogHit);
       return;
     }
     if (suggestions[0] && scoreCatalogItem(suggestions[0], scan) >= 1200) {
-      addProduct(suggestions[0]);
+      addProduct(suggestions[0] as CatalogHit);
     }
   };
 
@@ -1287,7 +1287,7 @@ export default function BanKemDvPanel() {
                       · {formatMoney(p.price)}₫
                     </>
                   }
-                  onSelect={() => addProduct(p)}
+                  onSelect={() => addProduct(p as CatalogHit)}
                 />
               ))
             )}

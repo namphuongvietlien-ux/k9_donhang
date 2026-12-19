@@ -61,7 +61,7 @@ export function resolveLineUnitBarcode(
       barcode: barcodeHint || null,
     };
   }
-  const opts = expandProductUnitOptions(meta as CatalogProductRow);
+  const opts = expandProductUnitOptions(meta as unknown as CatalogProductRow);
   const hint = String(unitHint || "").trim();
   const match = hint
     ? resolveUnitOption(opts, hint) || opts[0]
