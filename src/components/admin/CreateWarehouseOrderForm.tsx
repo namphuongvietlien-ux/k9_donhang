@@ -58,8 +58,17 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { QtyInput } from "@/components/ui/qty-input";
 import {
   Select,
   SelectContent,
@@ -176,6 +185,15 @@ const CreateWarehouseOrderForm = forwardRef<
   const [destWh, setDestWh] = useState(() => initialDraft?.destWh || "");
   const [scan, setScan] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [scanSession, setScanSession] = useState(false);
+  const [pendingScan, setPendingScan] = useState<{
+    code: string;
+    product: CatalogHit | null;
+    name: string;
+    unit: string;
+  } | null>(null);
+  const [pendingQty, setPendingQty] = useState("1");
+  const pendingQtyRef = useRef<HTMLInputElement>(null);
   const [lines, setLines] = useState<CartLine[]>(
     () =>
       (Array.isArray(initialDraft?.lines) ? initialDraft!.lines : []).map(
@@ -312,7 +330,12 @@ const CreateWarehouseOrderForm = forwardRef<
     [lines],
   );
 
-  const addProduct = (p: CatalogHit, preferredBarcode?: string) => {
+  const addProduct = (
+    p: CatalogHit,
+    preferredBarcode?: string,
+    qty = 1,
+  ) => {
+    const addQty = Math.max(1, Number(qty) || 1);
     const block = checkCatalogAddBlocked(p);
     if (block.blocked) {
       toast({
@@ -355,7 +378,7 @@ const CreateWarehouseOrderForm = forwardRef<
       );
       if (exist) {
         return prev.map((l) =>
-          l.key === exist.key ? { ...l, quantity: l.quantity + 1 } : l,
+          l.key === exist.key ? { ...l, quantity: l.quantity + addQty } : l,
         );
       }
       return [
@@ -366,7 +389,7 @@ const CreateWarehouseOrderForm = forwardRef<
           tenHang: p.name,
           dvt: unit,
           unitOptions: opts,
-          quantity: 1,
+          quantity: addQty,
           productId: picked?.productId || p.id,
           price: picked?.price ?? p.price ?? 0,
           stockQty: getQty(ma, unit),
@@ -407,10 +430,11 @@ const CreateWarehouseOrderForm = forwardRef<
   }));
 
   /** Enter không khớp catalog → dòng mã ngoài (user tự điền tên/ĐVT/MV) */
-  const addCustomSku = (raw: string) => {
+  const addCustomSku = (raw: string, qty = 1) => {
     const val = raw.trim();
     if (!val) return;
     const sku = normalizeOrderCodeText(val);
+    const addQty = Math.max(1, Number(qty) || 1);
     setLines((prev) => {
       const exist = prev.find(
         (l) =>
@@ -419,7 +443,7 @@ const CreateWarehouseOrderForm = forwardRef<
       );
       if (exist) {
         return prev.map((l) =>
-          l.key === exist.key ? { ...l, quantity: l.quantity + 1 } : l,
+          l.key === exist.key ? { ...l, quantity: l.quantity + addQty } : l,
         );
       }
       return [
@@ -430,7 +454,7 @@ const CreateWarehouseOrderForm = forwardRef<
           tenHang: "",
           dvt: "cái",
           unitOptions: [],
-          quantity: 1,
+          quantity: addQty,
           productId: null,
           price: 0,
           stockQty: null,
@@ -447,16 +471,12 @@ const CreateWarehouseOrderForm = forwardRef<
     scanRef.current?.focus();
   };
 
-  const applyScannedCode = (rawCode: string) => {
+  const resolveScannedProduct = (rawCode: string): CatalogHit | null => {
     const raw = String(rawCode || "").trim();
-    if (!raw) return;
-    setScan(raw);
+    if (!raw) return null;
     const q = normalizeOrderCodeText(raw);
     const exact =
-      catalogList.find((p) => {
-        const score = scoreCatalogItem(p, raw);
-        return score >= 2000;
-      }) ||
+      catalogList.find((p) => scoreCatalogItem(p, raw) >= 2000) ||
       (q
         ? catalogList.find((p) => {
             const bc = normalizeOrderCodeText(p.barcode || "");
@@ -465,20 +485,23 @@ const CreateWarehouseOrderForm = forwardRef<
             return bc === q || bc2 === q || slug === q;
           })
         : null);
-    if (exact) {
-      addProduct(exact, raw);
-      return;
-    }
+    if (exact) return exact;
     const ranked = filterCatalogSuggestions(catalogList, raw, 8);
-    if (ranked.length === 1) {
-      addProduct(ranked[0], raw);
+    if (ranked.length === 1) return ranked[0];
+    if (ranked[0] && scoreCatalogItem(ranked[0], raw) >= 1200) return ranked[0];
+    return null;
+  };
+
+  const applyScannedCode = (rawCode: string, qty = 1) => {
+    const raw = String(rawCode || "").trim();
+    if (!raw) return;
+    setScan(raw);
+    const hit = resolveScannedProduct(raw);
+    if (hit) {
+      addProduct(hit, raw, qty);
       return;
     }
-    if (ranked[0] && scoreCatalogItem(ranked[0], raw) >= 1200) {
-      addProduct(ranked[0], raw);
-      return;
-    }
-    addCustomSku(raw);
+    addCustomSku(raw, qty);
   };
 
   const handleScanKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -487,14 +510,79 @@ const CreateWarehouseOrderForm = forwardRef<
     applyScannedCode(scan);
   };
 
-  const handleCameraDetected = (code: string) => {
+  const stopScanSession = () => {
+    setScanSession(false);
     setCameraOpen(false);
-    applyScannedCode(code);
-    toast({
-      title: "Đã quét mã",
-      description: code,
-    });
+    setPendingScan(null);
+    setPendingQty("1");
     requestAnimationFrame(() => scanRef.current?.focus());
+  };
+
+  const resumeCameraScan = () => {
+    setPendingScan(null);
+    setPendingQty("1");
+    setCameraOpen(true);
+  };
+
+  const handleCameraDetected = (code: string) => {
+    const raw = String(code || "").trim();
+    setCameraOpen(false);
+    if (!raw) {
+      if (scanSession) setCameraOpen(true);
+      return;
+    }
+    const hit = resolveScannedProduct(raw);
+    if (hit) {
+      const block = checkCatalogAddBlocked(hit);
+      if (block.blocked) {
+        toast({
+          title: block.title,
+          description: block.description || undefined,
+          variant: "destructive",
+        });
+        if (scanSession) setCameraOpen(true);
+        return;
+      }
+      const picked = pickOptionForProduct(hit, raw);
+      setPendingScan({
+        code: raw,
+        product: hit,
+        name: hit.name,
+        unit: picked.unit || hit.unit || "cái",
+      });
+    } else {
+      setPendingScan({
+        code: raw,
+        product: null,
+        name: "Mã ngoài — hàng mới",
+        unit: "cái",
+      });
+    }
+    setPendingQty("1");
+    requestAnimationFrame(() => pendingQtyRef.current?.focus());
+  };
+
+  const confirmPendingScan = () => {
+    if (!pendingScan) return;
+    const qty = Number(
+      String(pendingQtyRef.current?.value || pendingQty).replace(",", "."),
+    );
+    if (!Number.isFinite(qty) || qty <= 0) {
+      toast({
+        title: "Số lượng không hợp lệ",
+        description: "Nhập số lượng lớn hơn 0 rồi bấm OK.",
+        variant: "destructive",
+      });
+      pendingQtyRef.current?.focus();
+      return;
+    }
+    applyScannedCode(pendingScan.code, qty);
+    toast({
+      title: "Đã thêm mã",
+      description: `${pendingScan.code} × ${qty}`,
+    });
+    if (scanSession) resumeCameraScan();
+    else stopScanSession();
   };
 
   const setQty = (key: string, qty: number) => {
@@ -741,16 +829,78 @@ const CreateWarehouseOrderForm = forwardRef<
       {cameraOpen && (
         <BarcodeScanner
           onDetected={handleCameraDetected}
-          onClose={() => {
-            setCameraOpen(false);
-            requestAnimationFrame(() => scanRef.current?.focus());
-          }}
-          onManual={() => {
-            setCameraOpen(false);
-            requestAnimationFrame(() => scanRef.current?.focus());
-          }}
+          onClose={stopScanSession}
+          onManual={stopScanSession}
         />
       )}
+
+      <Dialog
+        open={!!pendingScan}
+        onOpenChange={(open) => {
+          if (!open) {
+            if (scanSession) resumeCameraScan();
+            else stopScanSession();
+          }
+        }}
+      >
+        <DialogContent className="z-[2100] sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Nhập số lượng</DialogTitle>
+            <DialogDescription>
+              Quét xong thì nhập SL rồi OK để quét mã tiếp. Hủy scan để quay lại
+              nhập tay.
+            </DialogDescription>
+          </DialogHeader>
+          {pendingScan && (
+            <div className="space-y-3">
+              <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm">
+                <div className="font-semibold">{pendingScan.name}</div>
+                <div className="text-muted-foreground">
+                  Mã: {pendingScan.code} · ĐVT: {pendingScan.unit}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="pending-scan-qty">Số lượng</Label>
+                <QtyInput
+                  id="pending-scan-qty"
+                  ref={pendingQtyRef}
+                  compact={false}
+                  min={1}
+                  value={pendingQty}
+                  onValueChange={(n) => setPendingQty(String(n))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      confirmPendingScan();
+                    }
+                  }}
+                  className="h-11 text-base font-semibold"
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button type="button" variant="outline" onClick={stopScanSession}>
+              Hủy scan
+            </Button>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  if (scanSession) resumeCameraScan();
+                  else stopScanSession();
+                }}
+              >
+                Bỏ qua
+              </Button>
+              <Button type="button" onClick={confirmPendingScan}>
+                OK
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <div className="border rounded-lg p-4 space-y-3 bg-card relative">
         <div className="flex flex-wrap gap-2 items-end">
@@ -764,7 +914,8 @@ const CreateWarehouseOrderForm = forwardRef<
             }
             hint={
               <p className="text-[11px] text-muted-foreground">
-                Camera hoặc súng quét khớp → +1. Không tìm thấy → thêm dòng{" "}
+                Camera: quét → nhập SL → OK để quét tiếp. Hủy scan để nhập tay.
+                Súng quét khớp → +1. Không tìm thấy → thêm dòng{" "}
                 <strong>Lỗi Mã</strong> (không chặn lưu).
               </p>
             }
@@ -830,7 +981,11 @@ const CreateWarehouseOrderForm = forwardRef<
             type="button"
             variant="default"
             className="h-11 shrink-0 font-semibold"
-            onClick={() => setCameraOpen(true)}
+            onClick={() => {
+              setScanSession(true);
+              setPendingScan(null);
+              setCameraOpen(true);
+            }}
           >
             <Camera className="mr-2 h-4 w-4" />
             Quét camera
