@@ -70,7 +70,7 @@ const getLocalDevAdminSession = () => {
     email,
     app_metadata: { provider: "local-dev" },
     user_metadata: { full_name: "Local Admin" },
-  } as User;
+  } as unknown as User;
 
   return {
     access_token: "local-dev-access-token",

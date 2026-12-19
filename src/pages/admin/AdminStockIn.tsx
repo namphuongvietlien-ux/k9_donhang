@@ -174,9 +174,10 @@ const AdminStockIn = () => {
           </CardHeader>
           <CardContent>
             <AdminSearchBar
-              searchQuery={searchQuery}
+              searchValue={searchQuery}
               onSearchChange={setSearchQuery}
               filters={searchFilters}
+              activeFilters={{ type: typeFilter }}
               onFilterChange={(key, value) => {
                 if (key === "type") setTypeFilter(value);
               }}

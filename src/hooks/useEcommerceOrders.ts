@@ -17,7 +17,7 @@ export interface EcommerceOrder {
   phone_number: string | null;
   phone_last_4: string | null;
   internal_order_id: string | null;
-  status: "pending" | "tracking" | "in_transit" | "delivered" | "cancelled";
+  status: "pending" | "tracking" | "in_transit" | "delivered" | "returned" | "cancelled";
   delivery_status: string | null;
   last_milestone_code: number | null;
   last_milestone_name: string | null;

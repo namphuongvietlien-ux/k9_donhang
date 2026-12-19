@@ -44,7 +44,7 @@ const Index = () => {
       {/* Dynamic SEO - Homepage Priority */}
       <DynamicSEO 
         title={settings?.site_name || "Tăm Nhựa Vinon - Sạch Từng Kẽ Răng, An Toàn Tuyệt Đối"}
-        description={settings?.site_description || "Tăm Nhựa Cao Cấp Vinon - Sản phẩm đạt chuẩn kiểm định Quốc tế Eurofins. Bảo vệ nướu và sức khỏe gia đình bạn bằng chất liệu nhựa nguyên sinh tinh khiết. An toàn tuyệt đối, không chứa kim loại nặng."}
+        description="Tăm Nhựa Cao Cấp Vinon - Sản phẩm đạt chuẩn kiểm định Quốc tế Eurofins. Bảo vệ nướu và sức khỏe gia đình bạn bằng chất liệu nhựa nguyên sinh tinh khiết. An toàn tuyệt đối, không chứa kim loại nặng."
         keywords="tăm nhựa vinon, tăm nhựa cao cấp, tăm nhựa an toàn, tăm nhựa nha khoa, tăm nhựa eurofins, tăm nhựa nguyên sinh, tăm nhựa không độc hại, mua tăm nhựa online"
         url="/"
         type="website"

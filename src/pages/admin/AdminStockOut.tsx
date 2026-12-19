@@ -201,9 +201,10 @@ const AdminStockOut = () => {
           </CardHeader>
           <CardContent>
             <AdminSearchBar
-              searchQuery={searchQuery}
+              searchValue={searchQuery}
               onSearchChange={setSearchQuery}
               filters={searchFilters}
+              activeFilters={{ type: typeFilter, sales_channel: channelFilter }}
               onFilterChange={(key, value) => {
                 if (key === "type") setTypeFilter(value);
                 if (key === "sales_channel") setChannelFilter(value);
