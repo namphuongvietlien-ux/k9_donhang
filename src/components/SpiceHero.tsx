@@ -105,7 +105,7 @@ const SpiceHero = () => {
                 className="absolute inset-0 w-full h-full object-cover"
                 loading="lazy"
                 decoding="async"
-                fetchpriority={isActive ? "high" : "low"}
+                fetchPriority={isActive ? "high" : "low"}
                 width={1920}
                 height={1080}
               />

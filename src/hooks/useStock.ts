@@ -4,6 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useProducts } from "@/hooks/useProducts";
 import { normalizeOrderCodeText } from "@/lib/packingWindows";
 import {
+  normalizeStockCompositeKey,
   normalizeUnitKey,
   stockCompositeKey,
   stockUnitSuffix,
@@ -23,9 +24,18 @@ export interface StockOnHandRow {
   productUnit2: string | null;
   warehouseId: string;
   source: "stock_on_hand" | "products";
+  /** stock_on_hand.updated_at — null nếu dòng filler từ products */
+  updatedAt?: string | null;
 }
 
 const PAGE = 1000;
+
+/**
+ * Mọi query phân trang bên dưới phải order kèm `id` (khóa duy nhất).
+ * `product_id` KHÔNG duy nhất trong stock_on_hand (mỗi SP có nhiều dòng theo
+ * unit_key), nên nếu chỉ order theo product_id thì Postgres tự do sắp xếp các
+ * dòng bằng nhau → ranh giới trang bị lệch, mất/nhân đôi tồn kho.
+ */
 const ID_CHUNK = 200;
 
 /** Tồn Q7 không âm — hiển thị & map luôn >= 0 */
@@ -53,6 +63,7 @@ type FlatStock = {
   warehouse_id: string;
   unit?: string | null;
   unit_key?: string | null;
+  updated_at?: string | null;
 };
 
 type NestedStock = {
@@ -61,6 +72,7 @@ type NestedStock = {
   warehouse_id: string;
   unit?: string | null;
   unit_key?: string | null;
+  updated_at?: string | null;
   products: ProductLite | ProductLite[] | null;
 };
 
@@ -93,9 +105,10 @@ async function fetchAllStockOnHandFlat(
     const to = from + PAGE - 1;
     const withUnit = await supabase
       .from("stock_on_hand" as never)
-      .select("product_id, quantity, warehouse_id, unit, unit_key")
+      .select("product_id, quantity, warehouse_id, unit, unit_key, updated_at")
       .eq("warehouse_id", warehouseId)
       .order("product_id", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, to);
 
     if (withUnit.error && /unit_key|column.*unit/i.test(withUnit.error.message || "")) {
@@ -104,6 +117,7 @@ async function fetchAllStockOnHandFlat(
         .select("product_id, quantity, warehouse_id")
         .eq("warehouse_id", warehouseId)
         .order("product_id", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, to);
       if (legacy.error) throw legacy.error;
       const chunk = (legacy.data as FlatStock[] | null) ?? [];
@@ -136,6 +150,7 @@ async function fetchAllStockOnHandNested(
           warehouse_id,
           unit,
           unit_key,
+          updated_at,
           products:product_id (
             id, name, slug, unit, unit_2, barcode, barcode_2, stock_quantity
           )
@@ -143,6 +158,7 @@ async function fetchAllStockOnHandNested(
       )
       .eq("warehouse_id", warehouseId)
       .order("product_id", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, to);
 
     const errMsg = full.error?.message || "";
@@ -154,11 +170,13 @@ async function fetchAllStockOnHandNested(
             product_id,
             quantity,
             warehouse_id,
+            updated_at,
             products:product_id ( id, name, slug, unit, barcode )
           `,
         )
         .eq("warehouse_id", warehouseId)
         .order("product_id", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, to);
       if (fallback.error) throw fallback.error;
       const chunk = (fallback.data as NestedStock[] | null) ?? [];
@@ -178,6 +196,7 @@ async function fetchAllStockOnHandNested(
           productUnit2: null,
           warehouseId: r.warehouse_id,
           source: "stock_on_hand",
+          updatedAt: r.updated_at || null,
         });
       }
       if (chunk.length < PAGE) break;
@@ -202,6 +221,7 @@ async function fetchAllStockOnHandNested(
         productUnit2: p?.unit_2 ?? null,
         warehouseId: r.warehouse_id,
         source: "stock_on_hand",
+        updatedAt: r.updated_at || null,
       });
     }
     if (chunk.length < PAGE) break;
@@ -227,6 +247,7 @@ function fetchProductStockFallback(products: ProductLite[]): StockOnHandRow[] {
         productUnit2: p.unit_2 || null,
         warehouseId: "",
         source: "products" as const,
+        updatedAt: null,
       };
     });
 }
@@ -258,6 +279,7 @@ async function loadStockForWarehouse(
           productUnit2: p?.unit_2 ?? null,
           warehouseId: r.warehouse_id,
           source: "stock_on_hand" as const,
+          updatedAt: r.updated_at || null,
         };
       });
     }
@@ -313,7 +335,9 @@ function indexStock(rows: StockOnHandRow[]): StockIndex {
   const byBare = new Map<string, StockOnHandRow[]>();
 
   const putComposite = (key: string | null | undefined, row: StockOnHandRow) => {
-    const k = normalizeOrderCodeText(key || "");
+    // Không dùng normalizeOrderCodeText cho cả chuỗi: nó upper luôn phần
+    // `|DV:hop` → lệch với key tra cứu (xem normalizeStockCompositeKey).
+    const k = normalizeStockCompositeKey(key);
     if (!k) return;
     const prev = byComposite.get(k);
     if (prev && prev.source === "stock_on_hand" && row.source === "products") {
@@ -392,15 +416,19 @@ function lookupQty(
   if (unitKey) {
     const hit = index.byComposite.get(bare + stockUnitSuffix(unitKey));
     if (hit) return hit.quantity;
+
+    // Khớp ĐÚNG ĐVT trong byBare phải xét TRƯỚC alias bare: alias bare luôn trỏ
+    // về ĐVT cơ sở, nên hỏi "Thùng" mà trả tồn "Cái" là sai (còn 5 Thùng nhưng
+    // Cái = 0 sẽ bị báo hết hàng).
+    const list = index.byBare.get(bare);
+    const exact = list?.find((r) => r.unitKey === unitKey);
+    if (exact) return exact.quantity;
+
     // Fallback bare (1 dòng không gắn ĐVT hoặc alias primary)
     const bareHit = index.byComposite.get(bare);
     if (bareHit) return bareHit.quantity;
     // Cộng mọi biến thể cùng mã nếu chỉ có rows trong byBare
-    const list = index.byBare.get(bare);
     if (list?.length) {
-      // Nếu có đúng 1 ĐVT khớp sau normalize — lấy cái đó; else sum? GAS: fallback bare then sum
-      const exact = list.find((r) => r.unitKey === unitKey);
-      if (exact) return exact.quantity;
       return list.reduce((s, r) => s + r.quantity, 0);
     }
     return null;
@@ -428,15 +456,14 @@ function lookupRow(
   if (unitKey) {
     const hit = index.byComposite.get(bare + stockUnitSuffix(unitKey));
     if (hit) return hit;
+    // Cùng lý do như lookupQty: ĐVT khớp đúng phải thắng alias bare.
+    const exact = index.byBare.get(bare)?.find((r) => r.unitKey === unitKey);
+    if (exact) return exact;
   }
   const bareHit = index.byComposite.get(bare);
   if (bareHit) return bareHit;
   const list = index.byBare.get(bare);
   if (!list?.length) return null;
-  if (unitKey) {
-    const exact = list.find((r) => r.unitKey === unitKey);
-    if (exact) return exact;
-  }
   return list[0];
 }
 
@@ -459,7 +486,7 @@ export function useStock(warehouseId?: string | null, enabled = true) {
     enabled: enabled && !!warehouseId,
     staleTime: 30_000,
     retry: 1,
-    queryFn: () => loadStockForWarehouse(warehouseId!, products),
+    queryFn: () => loadStockForWarehouse(warehouseId!, products as any),
   });
 
   const index = useMemo(() => indexStock(query.data ?? []), [query.data]);
@@ -519,6 +546,15 @@ export function useStock(warehouseId?: string | null, enabled = true) {
     [query.data],
   );
 
+  const latestUpdatedAt = useMemo(() => {
+    let max: string | null = null;
+    for (const r of query.data ?? []) {
+      if (r.source !== "stock_on_hand" || !r.updatedAt) continue;
+      if (!max || r.updatedAt > max) max = r.updatedAt;
+    }
+    return max;
+  }, [query.data]);
+
   return {
     rows: query.data ?? [],
     bySlug: index.byComposite,
@@ -530,6 +566,7 @@ export function useStock(warehouseId?: string | null, enabled = true) {
     refetch: query.refetch,
     count: query.data?.length ?? 0,
     sohCount,
+    latestUpdatedAt,
   };
 }
 

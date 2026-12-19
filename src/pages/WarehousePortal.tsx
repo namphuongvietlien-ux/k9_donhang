@@ -3,15 +3,19 @@ import { Navigate, Link, useSearchParams } from "react-router-dom";
 import {
   ClipboardList,
   FileSpreadsheet,
+  FileDown,
   LayoutDashboard,
   Loader2,
   LogOut,
   Package,
+  PackageSearch,
   ArrowRightLeft,
   PenLine,
   Settings,
   Users,
 } from "lucide-react";
+import { usePermissions } from "@/hooks/usePermissions";
+import StockBrowsePanel from "@/components/admin/StockBrowsePanel";
 import { warehouseShortLabel } from "@/lib/warehouseMeta";
 import { useAuth } from "@/contexts/AuthContext";
 import { useStoreScope } from "@/hooks/useStoreScope";
@@ -20,6 +24,7 @@ import CreateWarehouseOrderForm, {
 } from "@/components/admin/CreateWarehouseOrderForm";
 import NewProductsStrip from "@/components/admin/NewProductsStrip";
 import CatalogAdminHub from "@/components/admin/CatalogAdminHub";
+import VaccinePickupReminderBell from "@/components/admin/VaccinePickupReminderBell";
 import ReceiveOrdersPanel from "@/components/admin/ReceiveOrdersPanel";
 import PackingWeekCalendar from "@/components/admin/PackingWeekCalendar";
 import PackingSummaryBoard from "@/components/admin/PackingSummaryBoard";
@@ -33,9 +38,16 @@ import DataImport from "@/components/admin/DataImport";
 import {
   useWarehouseOrders,
 } from "@/hooks/useWarehouseOrders";
+import { useWarehouses, warehouseLabel } from "@/hooks/useWarehouses";
+import {
+  exportWarehouseOrdersCsv,
+  exportWarehouseOrdersExcel,
+} from "@/lib/exportWarehouseOrders";
 import {
   WAREHOUSE_STATUS_BADGE,
   WAREHOUSE_STATUS_LABELS,
+  ORDER_KIND_LABELS,
+  type OrderKind,
 } from "@/lib/warehouseOrders";
 import SEO from "@/components/SEO";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -59,6 +71,13 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
@@ -66,6 +85,7 @@ import { vi } from "date-fns/locale";
 
 type AppTab =
   | "create"
+  | "stock"
   | "dashboard"
   | "manage"
   | "receive"
@@ -76,6 +96,7 @@ type AppTab =
 
 const NAV: { id: AppTab; label: string; icon: typeof PenLine }[] = [
   { id: "create", label: "Tạo Đơn", icon: PenLine },
+  { id: "stock", label: "Tồn kho", icon: PackageSearch },
   { id: "xb", label: "Hóa Đơn Dịch Vụ", icon: FileSpreadsheet },
   { id: "dashboard", label: "Tổng Quan", icon: LayoutDashboard },
   { id: "manage", label: "Quản Lý", icon: ClipboardList },
@@ -113,14 +134,21 @@ function WarehouseLoginGate() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-100 via-sky-50 to-emerald-50 flex flex-col items-center justify-center p-6">
-      <SEO title="Hệ Thống Quản Lý Kho" />
+      <SEO
+        title="Hệ Thống Quản Lý Kho"
+        image="/1564804129_k9-logo-ps.png"
+      />
       <div className="w-full max-w-md">
         <div className="rounded-2xl bg-white shadow-xl border border-slate-100 overflow-hidden">
           <div className="h-1 bg-gradient-to-r from-sky-500 to-emerald-400" />
           <div className="p-8 space-y-6">
             <div className="text-center space-y-3">
-              <div className="inline-flex items-center justify-center w-14 h-14 rounded-full bg-sky-600 text-amber-300 text-2xl shadow-md">
-                ⚡
+              <div className="inline-flex items-center justify-center">
+                <img
+                  src="/1564804129_k9-logo-ps.png"
+                  alt="K9 Logo"
+                  className="h-16 w-16 rounded-full object-cover shadow-md ring-2 ring-sky-100"
+                />
               </div>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-800">
                 HỆ THỐNG VẬN HÀNH KHO
@@ -201,14 +229,24 @@ function WarehouseLoginGate() {
 function ManageOrdersPanel() {
   const [searchParams] = useSearchParams();
   const soPhieu = searchParams.get("soPhieu");
-  const { warehouseId: scopedWhId, isStoreScoped, warehouseLabel } =
+  const { warehouseId: scopedWhId, isStoreScoped, warehouseLabel: scopedLabel } =
     useStoreScope();
+  const { warehouses } = useWarehouses();
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [branchId, setBranchId] = useState(scopedWhId || "all");
+  const [kind, setKind] = useState<OrderKind | "ALL">("ALL");
+  const warehouseId = isStoreScoped ? scopedWhId : branchId === "all" ? null : branchId;
   const { data: orders, isLoading, refetch, isFetching } = useWarehouseOrders({
-    kind: "ALL",
-    limit: 100,
-    warehouseId: isStoreScoped ? scopedWhId : null,
+    kind,
+    limit: 2000,
+    warehouseId,
+    dateFrom: dateFrom || null,
+    dateTo: dateTo || null,
   });
   const [detailId, setDetailId] = useState<string | null>(null);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const fileBase = `don-hang${dateFrom || dateTo ? `_${dateFrom || "dau"}_${dateTo || "nay"}` : ""}_${stamp}`;
 
   useEffect(() => {
     if (!soPhieu || !orders?.length) return;
@@ -222,16 +260,86 @@ function ManageOrdersPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-between items-center gap-2">
-        <p className="text-sm text-muted-foreground">
-          Tra cứu phiếu DH/DC — bấm mã để xem / sửa / soạn.
-          {isStoreScoped ? (
-            <>
-              {" "}
-              · Chỉ kho <strong>{warehouseLabel}</strong>
-            </>
-          ) : null}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <div>
+            <Label className="text-xs">Từ ngày</Label>
+            <Input
+              type="date"
+              className="mt-1 h-9 w-[150px]"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label className="text-xs">Đến ngày</Label>
+            <Input
+              type="date"
+              className="mt-1 h-9 w-[150px]"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label className="text-xs">Loại phiếu</Label>
+            <Select
+              value={kind}
+              onValueChange={(v) => setKind(v as OrderKind | "ALL")}
+            >
+              <SelectTrigger className="mt-1 h-9 w-[200px]" aria-label="Loại phiếu">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">Tất cả (DH / DT / DC)</SelectItem>
+                <SelectItem value="DT">{ORDER_KIND_LABELS.DT}</SelectItem>
+                <SelectItem value="DH">{ORDER_KIND_LABELS.DH}</SelectItem>
+                <SelectItem value="DC">{ORDER_KIND_LABELS.DC}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {!isStoreScoped ? (
+            <div>
+              <Label className="text-xs">Chi nhánh nhận</Label>
+              <Select value={branchId} onValueChange={setBranchId}>
+                <SelectTrigger className="mt-1 h-9 w-[180px]" aria-label="Chi nhánh">
+                  <SelectValue placeholder="Chi nhánh" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Tất cả chi nhánh</SelectItem>
+                  {warehouses.map((wh) => (
+                    <SelectItem key={wh.id} value={wh.id}>
+                      {warehouseLabel(wh)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground pb-2">
+              Kho <strong>{scopedLabel}</strong>
+            </p>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            onClick={() => exportWarehouseOrdersExcel(orders || [], fileBase)}
+            disabled={!orders?.length}
+          >
+            <FileDown className="mr-1 h-4 w-4" />
+            Xuất Excel
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            onClick={() => exportWarehouseOrdersCsv(orders || [], fileBase)}
+            disabled={!orders?.length}
+          >
+            <FileDown className="mr-1 h-4 w-4" />
+            Xuất CSV
+          </Button>
+        </div>
         <Button
           variant="outline"
           size="sm"
@@ -245,6 +353,10 @@ function ManageOrdersPanel() {
           )}
         </Button>
       </div>
+      <p className="text-sm text-muted-foreground">
+        Tra cứu phiếu DH (đơn hàng) / DT (đơn thuốc) / DC — lọc theo ngày tạo và
+        chi nhánh, bấm mã để xem / sửa / soạn.
+      </p>
       {isLoading ? (
         <div className="py-12 flex justify-center">
           <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
@@ -275,7 +387,9 @@ function ManageOrdersPanel() {
                   <TableCell className="font-mono font-medium">
                     {o.order_code}
                   </TableCell>
-                  <TableCell>{o.order_kind}</TableCell>
+                  <TableCell>
+                    {ORDER_KIND_LABELS[o.order_kind] || o.order_kind}
+                  </TableCell>
                   <TableCell className="text-sm whitespace-nowrap">
                     {warehouseShortLabel(o.source_warehouse)} →{" "}
                     {warehouseShortLabel(o.warehouse)}
@@ -368,6 +482,9 @@ function DashboardLite() {
             <b>Tạo Đơn</b> — đặt hàng / điều chuyển nội bộ (theo đợt chính / bổ sung).
           </div>
           <div>
+            <b>Tồn kho</b> — xem tồn kho mình + Q7, theo nhóm SKU hoặc tên hàng.
+          </div>
+          <div>
             <b>Quản Lý</b> — tra cứu, sửa, soạn.
           </div>
           <div>
@@ -388,6 +505,8 @@ function DashboardLite() {
  */
 export default function WarehousePortal() {
   const { user, loading, isAdmin, role, signOut } = useAuth();
+  const { hasPermission } = usePermissions();
+  const canViewStock = hasPermission("inventory.view");
   const { warehouseLabel, isStoreScoped, username } = useStoreScope();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = searchParams.get("tab");
@@ -395,6 +514,7 @@ export default function WarehousePortal() {
     if (tabFromUrl === "xb" || tabFromUrl === "bankem") return "xb";
     if (
       tabFromUrl === "create" ||
+      tabFromUrl === "stock" ||
       tabFromUrl === "dashboard" ||
       tabFromUrl === "manage" ||
       tabFromUrl === "receive" ||
@@ -414,6 +534,7 @@ export default function WarehousePortal() {
     if (tabFromUrl === "xb" || tabFromUrl === "bankem") setTab("xb");
     else if (
       tabFromUrl === "create" ||
+      tabFromUrl === "stock" ||
       tabFromUrl === "dashboard" ||
       tabFromUrl === "manage" ||
       tabFromUrl === "receive" ||
@@ -440,22 +561,25 @@ export default function WarehousePortal() {
 
   const visibleNav = useMemo(
     () =>
-      // Tab Quản trị (danh mục) chỉ cho quản lý / quản trị viên — chi nhánh không thấy
-      NAV.filter(
-        (item) =>
-          item.id !== "admin" ||
-          role === "super_admin" ||
-          role === "manager",
-      ),
-    [role],
+      NAV.filter((item) => {
+        if (item.id === "admin") {
+          return role === "super_admin" || role === "manager";
+        }
+        if (item.id === "stock") return canViewStock;
+        return true;
+      }),
+    [role, canViewStock],
   );
 
   useEffect(() => {
     if (tab === "admin" && role === "staff") {
       selectTab("create");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- chỉ khi role/tab admin lệch quyền
-  }, [role, tab]);
+    if (tab === "stock" && !canViewStock) {
+      selectTab("create");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- chỉ khi role/tab lệch quyền
+  }, [role, tab, canViewStock]);
 
   if (loading) {
     return (
@@ -472,13 +596,20 @@ export default function WarehousePortal() {
 
   return (
     <div className="min-h-screen bg-background">
-      <SEO title="Quản Lý Kho & Đơn Hàng | K9" />
+      <SEO
+        title="Quản Lý Kho & Đơn Hàng | K9"
+        image="/1564804129_k9-logo-ps.png"
+      />
 
       <header className="border-b bg-slate-900 text-white sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="font-bold text-lg flex items-center gap-2">
-              <span className="text-amber-400">⚡</span>
+              <img
+                src="/1564804129_k9-logo-ps.png"
+                alt="K9"
+                className="h-8 w-8 rounded-full object-cover ring-1 ring-white/30"
+              />
               Quản Lý Kho &amp; Đơn Hàng
             </div>
             <p className="text-xs text-slate-300">
@@ -505,6 +636,9 @@ export default function WarehousePortal() {
                 Tất cả kho
               </Badge>
             )}
+            <VaccinePickupReminderBell
+              enabled={role === "super_admin" || role === "manager"}
+            />
             {(role === "super_admin" || role === "manager") && (
               <Button
                 asChild
@@ -573,7 +707,7 @@ export default function WarehousePortal() {
                 </TabsTrigger>
                 <TabsTrigger value="dhdc">
                   <FileSpreadsheet className="w-3.5 h-3.5 mr-1" />
-                  Import phiếu DH/DC
+                  Import phiếu DH/DT/DC
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="transfer" className="mt-4">
@@ -583,7 +717,7 @@ export default function WarehousePortal() {
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-base">
-                      Import Excel phiếu DH/DC
+                      Import Excel phiếu DH/DT/DC
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
@@ -592,6 +726,19 @@ export default function WarehousePortal() {
                 </Card>
               </TabsContent>
             </Tabs>
+          </div>
+        )}
+
+        {tab === "stock" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-lg font-semibold">Tồn kho</h2>
+              <p className="text-sm text-muted-foreground">
+                Chi nhánh xem kho mình và kho Q7. Lọc theo nhóm SKU 10 ký tự
+                hoặc theo tên / mã hàng.
+              </p>
+            </div>
+            <StockBrowsePanel />
           </div>
         )}
 

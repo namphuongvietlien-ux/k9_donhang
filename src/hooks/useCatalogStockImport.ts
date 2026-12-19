@@ -2,9 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
   slugFromMaHang,
+  type CatalogStockLine,
   type ParsedCatalogStockImport,
 } from "@/lib/catalogStockImport";
 import { normalizeOrderCodeText } from "@/lib/packingWindows";
+import { classifySkuByConvention } from "@/lib/skuConvention";
 import {
   displayStockUnit,
   normalizeUnitKey,
@@ -12,6 +14,28 @@ import {
 } from "@/lib/stockKeys";
 
 const PAGE = 1000;
+
+const EXTRA_PRODUCT_COLUMNS = [
+  "price_2",
+  "unit_2_ratio",
+  "unit_2",
+  "barcode_2",
+  "parent_sku",
+  "is_new",
+  "category_group",
+] as const;
+
+function isSchemaColumnError(message?: string | null) {
+  return /schema cache|Could not find the|column .* does not exist|PGRST204/i.test(
+    message || "",
+  );
+}
+
+function omitProductExtras(row: Record<string, unknown>) {
+  const next = { ...row };
+  for (const key of EXTRA_PRODUCT_COLUMNS) delete next[key];
+  return next;
+}
 
 export type CatalogProductRowLite = {
   id: string;
@@ -26,12 +50,14 @@ export type CatalogProductRowLite = {
   is_new?: boolean;
   is_locked?: boolean;
   is_out_stock?: boolean;
+  category_group?: string | null;
 };
 
 type BySlugEntry = {
   id: string;
   name: string;
   unit: string | null;
+  slug?: string | null;
   barcode: string | null;
   unit_2: string | null;
   barcode_2: string | null;
@@ -40,12 +66,13 @@ type BySlugEntry = {
   is_new: boolean;
   is_locked: boolean;
   is_out_stock: boolean;
+  category_group?: string | null;
 };
 
 async function fetchAllActiveProducts(): Promise<CatalogProductRowLite[]> {
   const all: CatalogProductRowLite[] = [];
   const selectFull =
-    "id, name, slug, unit, barcode, unit_2, barcode_2, price, parent_sku, is_new, is_locked, is_out_stock";
+    "id, name, slug, unit, barcode, unit_2, barcode_2, price, parent_sku, is_new, is_locked, is_out_stock, category_group";
   const selectFallback = "id, name, slug, unit, barcode, price";
 
   for (let from = 0; ; from += PAGE) {
@@ -54,12 +81,14 @@ async function fetchAllActiveProducts(): Promise<CatalogProductRowLite[]> {
       .from("products")
       .select(selectFull)
       .eq("is_active", true)
+      // Khóa phụ duy nhất — tránh lệch trang khi slug rỗng/trùng
       .order("slug", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, to);
 
     if (
       full.error &&
-      /unit_2|barcode_2|is_new|is_locked|parent_sku|is_out_stock/i.test(
+      /unit_2|barcode_2|is_new|is_locked|parent_sku|is_out_stock|category_group/i.test(
         full.error.message || "",
       )
     ) {
@@ -68,6 +97,7 @@ async function fetchAllActiveProducts(): Promise<CatalogProductRowLite[]> {
         .select(selectFallback)
         .eq("is_active", true)
         .order("slug", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, to);
       if (fallback.error) throw fallback.error;
       const chunk = (fallback.data as CatalogProductRowLite[] | null) || [];
@@ -101,6 +131,7 @@ export function useCatalogForImport() {
       const data = await fetchAllActiveProducts();
 
       const bySlug = new Map<string, BySlugEntry>();
+      const byBarcode = new Map<string, BySlugEntry>();
       const bestByNorm = new Map<string, CatalogProductRowLite>();
 
       for (const p of data) {
@@ -111,10 +142,11 @@ export function useCatalogForImport() {
       }
 
       for (const [key, p] of bestByNorm) {
-        bySlug.set(key, {
+        const entry: BySlugEntry = {
           id: p.id,
           name: p.name,
           unit: p.unit,
+          slug: p.slug,
           barcode: p.barcode,
           unit_2: p.unit_2 || null,
           barcode_2: p.barcode_2 || null,
@@ -123,12 +155,67 @@ export function useCatalogForImport() {
           is_new: !!p.is_new,
           is_locked: !!p.is_locked,
           is_out_stock: !!p.is_out_stock,
-        });
+          category_group: p.category_group || null,
+        };
+        bySlug.set(key, entry);
+        for (const code of [p.barcode, p.barcode_2]) {
+          const bk = normalizeOrderCodeText(code || "");
+          if (bk && !byBarcode.has(bk)) byBarcode.set(bk, entry);
+        }
       }
 
-      return { products: data, bySlug };
+      return { products: data, bySlug, byBarcode };
     },
     staleTime: 1000 * 60 * 5,
+  });
+}
+
+/** Dòng đã gộp ĐVT cơ sở + ĐVT quy đổi của cùng một mã hàng. */
+type MergedCatalogLine = CatalogStockLine & {
+  unit2?: string | null;
+  barcode2?: string | null;
+  price2?: number | null;
+  unit2Ratio?: number | null;
+};
+
+/**
+ * Gộp các dòng cùng mã hàng: dòng KHÔNG có tỷ lệ quy đổi là ĐVT cơ sở,
+ * dòng CÓ tỷ lệ là ĐVT phụ (unit_2 + barcode_2 + price_2 + unit_2_ratio).
+ */
+export function mergeConversionLines(lines: CatalogStockLine[]): MergedCatalogLine[] {
+  const groups = new Map<string, CatalogStockLine[]>();
+  const order: string[] = [];
+  for (const line of lines) {
+    const key = normalizeOrderCodeText(line.productSlug || line.maHang);
+    if (!key) continue;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      order.push(key);
+    }
+    groups.get(key)!.push(line);
+  }
+
+  return order.map((key) => {
+    const group = groups.get(key)!;
+    const base = group.find((l) => l.tyLeQuyDoi == null) || group[0];
+    const merged: MergedCatalogLine = { ...base };
+
+    if (merged.tonKho == null) {
+      const withStock = group.find((l) => l.tonKho != null);
+      if (withStock) merged.tonKho = withStock.tonKho;
+    }
+
+    const conversion = group.find((l) => l !== base && l.tyLeQuyDoi != null);
+    if (conversion) {
+      merged.unit2 = conversion.dvt || null;
+      merged.barcode2 = conversion.maVach || null;
+      merged.price2 = conversion.price ?? null;
+      merged.unit2Ratio = conversion.tyLeQuyDoi ?? null;
+    } else if (base.tyLeQuyDoi != null) {
+      // File chỉ có dòng quy đổi — giữ làm ĐVT chính, vẫn lưu tỷ lệ.
+      merged.unit2Ratio = base.tyLeQuyDoi;
+    }
+    return merged;
   });
 }
 
@@ -141,18 +228,32 @@ async function ensureProducts(
   let created = 0;
   let updated = 0;
 
-  const validLines = parsed.lines.filter((l) => !l.errorNote);
+  const rawValidLines = parsed.lines.filter((l) => !l.errorNote);
+  /**
+   * KiotViet xuất 1 mã hàng thành 2 dòng: dòng gốc (ĐVT cơ sở) + dòng quy đổi
+   * (ĐVT lớn, có Tỷ lệ quy đổi). Không gộp thì dòng sau ghi đè dòng trước và
+   * products.unit thành "Lọ"/"Hộp", mất luôn ĐVT cơ sở.
+   */
+  const validLines = mergeConversionLines(rawValidLines);
   const requestedCodes = [...new Set(validLines.map((l) => (l.productSlug || "").trim()).filter(Boolean))];
+  /** category_group hiện có của mã đã tồn tại — chỉ điền khi còn trống, không ghi đè */
+  const existingCategory = new Map<string, string | null>();
 
   // Load existing in chunks of 200 (.in limit)
   for (let i = 0; i < requestedCodes.length; i += 200) {
     const slice = requestedCodes.slice(i, i + 200);
-    const { data: existing } = await supabase
+    let { data: existing, error: exErr } = await supabase
       .from("products")
-      .select("id, slug")
+      .select("id, slug, category_group")
       .in("slug", slice);
-    for (const p of (existing as { id: string; slug: string }[] | null) || []) {
+    if (exErr && isSchemaColumnError(exErr.message)) {
+      const retry = await supabase.from("products").select("id, slug").in("slug", slice);
+      existing = retry.data;
+      exErr = retry.error;
+    }
+    for (const p of (existing as { id: string; slug: string; category_group?: string | null }[] | null) || []) {
       slugToId.set(normalizeOrderCodeText(p.slug), p.id);
+      existingCategory.set(p.id, p.category_group || null);
     }
   }
 
@@ -167,6 +268,13 @@ async function ensureProducts(
     skipUnitPatch?: boolean;
     /** ĐVT trên dòng file (để gắn barcode / unit_2) */
     lineDvt?: string;
+    /** ĐVT quy đổi từ dòng thứ 2 của cùng mã hàng */
+    unit2?: string | null;
+    barcode2?: string | null;
+    price2?: number | null;
+    unit2Ratio?: number | null;
+    /** Nhóm hàng suy từ quy ước mã SKU — điền khi DB còn trống */
+    categoryGroup?: string | null;
   }[] = [];
   const toCreateMap = new Map<
     string,
@@ -178,6 +286,11 @@ async function ensureProducts(
       price: number | null;
       parentSku: string;
       isNew: boolean;
+      unit2?: string | null;
+      barcode2?: string | null;
+      price2?: number | null;
+      unit2Ratio?: number | null;
+      categoryGroup?: string | null;
     }
   >();
 
@@ -187,7 +300,10 @@ async function ensureProducts(
     const rawCode = String(line.productSlug || "").trim();
     const key = normalizeOrderCodeText(rawCode);
     const existingId = slugToId.get(key) || slugToId.get(rawCode);
+    const categoryGroup = classifySkuByConvention(rawCode || line.maHang).categoryGroup;
     if (existingId) {
+      const fillCategory =
+        categoryGroup && !existingCategory.get(existingId) ? categoryGroup : null;
       if (parsed.mode === "catalogFast") {
         toUpdate.push({
           id: existingId,
@@ -196,8 +312,14 @@ async function ensureProducts(
           barcode: line.maVach ? line.maVach : null,
           price: line.price ?? null,
           parentSku: line.parentSku || null,
+          unit2: line.unit2 ?? null,
+          barcode2: line.barcode2 ?? null,
+          price2: line.price2 ?? null,
+          unit2Ratio: line.unit2Ratio ?? null,
+          categoryGroup: fillCategory,
         });
       } else if (parsed.mode === "stockQ7") {
+        if (parsed.layout === "misaSummary") continue;
         if (line.maVach || line.tenHang) {
           toUpdate.push({
             id: existingId,
@@ -208,6 +330,7 @@ async function ensureProducts(
             parentSku: null,
             skipUnitPatch: true,
             lineDvt: line.dvt || "",
+            categoryGroup: fillCategory,
           });
         }
       }
@@ -225,6 +348,11 @@ async function ensureProducts(
         price: line.price ?? null,
         parentSku: line.parentSku,
         isNew,
+        unit2: line.unit2 ?? null,
+        barcode2: line.barcode2 ?? null,
+        price2: line.price2 ?? null,
+        unit2Ratio: line.unit2Ratio ?? null,
+        categoryGroup,
       });
     }
   }
@@ -239,6 +367,12 @@ async function ensureProducts(
         if (u.unit && !u.skipUnitPatch) patch.unit = u.unit;
         if (u.parentSku) patch.parent_sku = u.parentSku;
         if (u.price != null) patch.price = u.price;
+        // ĐVT quy đổi: chỉ ghi khi file có dòng quy đổi, không xóa dữ liệu cũ.
+        if (u.unit2) patch.unit_2 = u.unit2;
+        if (u.barcode2) patch.barcode_2 = u.barcode2;
+        if (u.price2 != null) patch.price_2 = u.price2;
+        if (u.unit2Ratio != null) patch.unit_2_ratio = u.unit2Ratio;
+        if (u.categoryGroup) patch.category_group = u.categoryGroup;
 
         if (u.barcode) {
           const { data: prod } = await supabase
@@ -271,10 +405,22 @@ async function ensureProducts(
         }
 
         if (!Object.keys(patch).length) return;
-        return supabase
+        let { error } = await supabase
           .from("products")
           .update(patch as never)
           .eq("id", u.id);
+        if (error && isSchemaColumnError(error.message)) {
+          const stripped = omitProductExtras(patch);
+          if (!Object.keys(stripped).length) return;
+          const retry = await supabase
+            .from("products")
+            .update(stripped as never)
+            .eq("id", u.id);
+          error = retry.error;
+        }
+        if (error) {
+          throw new Error(`Không cập nhật SP: ${error.message}`);
+        }
       }),
     );
     updated += slice.length;
@@ -294,15 +440,30 @@ async function ensureProducts(
       is_new: c.isNew,
       stock_quantity: 0,
       parent_sku: c.parentSku || null,
+      unit_2: c.unit2 || null,
+      barcode_2: c.barcode2 || null,
+      price_2: c.price2 ?? null,
+      unit_2_ratio: c.unit2Ratio ?? null,
+      category_group: c.categoryGroup ?? null,
       description: c.parentSku
         ? `Import danh mục (Parent: ${c.parentSku})`
         : "Import danh mục từ Excel (GAS catalogFast)",
     }));
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("products")
       .insert(payload as never)
       .select("id, slug");
+
+    if (error && isSchemaColumnError(error.message)) {
+      const stripped = payload.map((row) => omitProductExtras(row as Record<string, unknown>));
+      const retry = await supabase
+        .from("products")
+        .insert(stripped as never)
+        .select("id, slug");
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       for (const c of slice) {
@@ -316,7 +477,6 @@ async function ensureProducts(
             is_active: true,
             unit: c.unit,
             barcode: c.barcode,
-            is_new: c.isNew,
             stock_quantity: 0,
           } as never)
           .select("id, slug")
@@ -364,27 +524,39 @@ async function upsertStockOnHand(
   parsed: ParsedCatalogStockImport,
   warehouseId: string,
   slugToId: Map<string, string>,
+  warehouseIdByCode?: Map<string, string>,
 ): Promise<{ upserted: number }> {
-  /** Key = productId + unit_key — cùng mã khác ĐVT giữ riêng (GAS MH:|DV:) */
+  /** Key = warehouse + productId + unit_key */
   const byProductUnit = new Map<
     string,
-    { product_id: string; unit: string; unit_key: string; quantity: number }
+    {
+      warehouse_id: string;
+      product_id: string;
+      unit: string;
+      unit_key: string;
+      quantity: number;
+    }
   >();
+  const replaceQty = parsed.layout === "misaSummary";
 
   for (const line of parsed.lines) {
     if (line.errorNote || line.tonKho == null || line.tonKho < 0) continue;
     const pid = slugToId.get(normalizeOrderCodeText(line.productSlug));
     if (!pid) continue;
+    const whId =
+      (line.warehouseCode && warehouseIdByCode?.get(line.warehouseCode)) ||
+      warehouseId;
+    if (!whId) continue;
     const unit = displayStockUnit(line.dvt);
     const unit_key = toStockUnitKey(unit);
-    const mapKey = `${pid}::${unit_key}`;
-    // Gộp chỉ khi trùng cả mã + ĐVT (cộng dồn như GAS addStockValueByCode)
+    const mapKey = `${whId}::${pid}::${unit_key}`;
     const prev = byProductUnit.get(mapKey);
     const qty = Math.max(0, Math.round(line.tonKho));
     if (prev) {
-      prev.quantity = Math.max(0, prev.quantity + qty);
+      prev.quantity = replaceQty ? qty : Math.max(0, prev.quantity + qty);
     } else {
       byProductUnit.set(mapKey, {
+        warehouse_id: whId,
         product_id: pid,
         unit,
         unit_key,
@@ -393,13 +565,7 @@ async function upsertStockOnHand(
     }
   }
 
-  const rows = [...byProductUnit.values()].map((r) => ({
-    warehouse_id: warehouseId,
-    product_id: r.product_id,
-    unit: r.unit,
-    unit_key: r.unit_key,
-    quantity: r.quantity,
-  }));
+  const rows = [...byProductUnit.values()];
 
   if (!rows.length) {
     throw new Error("Không có dòng tồn hợp lệ để ghi stock_on_hand.");
@@ -418,7 +584,7 @@ async function upsertStockOnHand(
     if (error && /unit_key|no unique|ON CONFLICT/i.test(error.message || "")) {
       const collapsed = new Map<string, (typeof slice)[0]>();
       for (const r of slice) {
-        collapsed.set(r.product_id, {
+        collapsed.set(`${r.warehouse_id}::${r.product_id}`, {
           warehouse_id: r.warehouse_id,
           product_id: r.product_id,
           quantity: r.quantity,
@@ -447,15 +613,26 @@ async function upsertStockOnHand(
   }
 
   // Đồng bộ products.stock_quantity (Q7): tổng mọi ĐVT của mã (fallback ecommerce)
-  const { data: wh } = await supabase
-    .from("warehouses" as never)
-    .select("code")
-    .eq("id", warehouseId)
-    .maybeSingle();
+  const q7Id =
+    [...(warehouseIdByCode?.entries() || [])].find(([code]) => code === "Q7")?.[1] ||
+    null;
+  const { data: wh } = q7Id
+    ? { data: { code: "Q7", id: q7Id } }
+    : await supabase
+        .from("warehouses" as never)
+        .select("id, code")
+        .eq("id", warehouseId)
+        .maybeSingle();
 
-  if ((wh as { code: string } | null)?.code === "Q7") {
+  const q7WarehouseId =
+    (wh as { code?: string; id?: string } | null)?.code === "Q7"
+      ? (wh as { id: string }).id || warehouseId
+      : q7Id;
+
+  if (q7WarehouseId) {
     const sumByProduct = new Map<string, number>();
     for (const r of rows) {
+      if (r.warehouse_id !== q7WarehouseId) continue;
       sumByProduct.set(
         r.product_id,
         (sumByProduct.get(r.product_id) || 0) + r.quantity,
@@ -505,8 +682,23 @@ export function useCommitCatalogStockImport() {
 
       let stockUpserted = 0;
       if (parsed.mode === "stockQ7") {
-        if (!warehouseId) throw new Error("Chưa chọn kho để ghi tồn.");
-        const stock = await upsertStockOnHand(parsed, warehouseId, slugToId);
+        if (!warehouseId && parsed.layout !== "misaSummary") {
+          throw new Error("Chưa chọn kho để ghi tồn.");
+        }
+        const { data: whs, error: whErr } = await supabase
+          .from("warehouses" as never)
+          .select("id, code");
+        if (whErr) throw new Error(`Không tải danh sách kho: ${whErr.message}`);
+        const warehouseIdByCode = new Map<string, string>();
+        for (const w of (whs as { id: string; code: string }[] | null) || []) {
+          if (w.code) warehouseIdByCode.set(w.code, w.id);
+        }
+        const stock = await upsertStockOnHand(
+          parsed,
+          warehouseId,
+          slugToId,
+          warehouseIdByCode,
+        );
         stockUpserted = stock.upserted;
       }
 
@@ -520,6 +712,8 @@ export function useCommitCatalogStockImport() {
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["catalog-for-stock-import"] }),
+        queryClient.invalidateQueries({ queryKey: ["shared-products-list"] }),
+        queryClient.invalidateQueries({ queryKey: ["shared-products-list", "sku-groups"] }),
         queryClient.invalidateQueries({ queryKey: ["import-catalog-stock"] }),
         queryClient.invalidateQueries({ queryKey: ["stock-on-hand"] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard-stats"] }),

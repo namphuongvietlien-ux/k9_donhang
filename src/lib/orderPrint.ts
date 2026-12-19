@@ -21,6 +21,7 @@ export interface PrintOrderLine {
 }
 
 export interface PrintOrderDetail {
+  orderId?: string;
   soPhieu: string;
   khoXuat: string;
   khoNhan: string;
@@ -134,9 +135,12 @@ export function buildOrderPdfSheetInnerHtml(detail: PrintOrderDetail): string {
   const headerHtml = buildOrderPdfHeaderHtml(detail);
   let rowsHtml = "";
   const orderedItems = sortPrintOrderItems(detail.items || []);
-  orderedItems.forEach((it, index) => {
+  let fallbackStt = 0;
+  orderedItems.forEach((it) => {
     const sl = Number(it.sl) || 0;
     if (sl <= 0) return;
+    fallbackStt += 1;
+    const stt = Number(it.stt) > 0 ? Number(it.stt) : fallbackStt;
     const parentCode = (it.parentSku || it.maHang || "").trim() || "—";
     const childCode = (it.maHang || "").trim();
     let variantLine = "";
@@ -165,7 +169,6 @@ export function buildOrderPdfSheetInnerHtml(detail: PrintOrderDetail): string {
       : it.isLocked
         ? ' style="background:#fef2f2;"'
         : "";
-    const stt = Number(it.stt ?? index + 1);
     rowsHtml +=
       `<tr${rowBg}><td>${stt}</td>` +
       `<td class="code">${escapeHtml(parentCode)}${mvLine}${flagLine}</td>` +
@@ -291,10 +294,13 @@ export function exportOrderExcel(detail: PrintOrderDetail): void {
     ["STT", "Mã hàng", "Mã vạch", "Tên hàng", "ĐVT", "Số lượng (Soạn)"],
   ];
   const orderedItems = sortPrintOrderItems(detail.items || []);
-  orderedItems.forEach((it, index) => {
+  let fallbackStt = 0;
+  orderedItems.forEach((it) => {
     if ((Number(it.sl) || 0) <= 0) return;
+    fallbackStt += 1;
+    const stt = Number(it.stt) > 0 ? Number(it.stt) : fallbackStt;
     rows.push([
-      Number(it.stt ?? index + 1),
+      stt,
       it.parentSku || it.maHang,
       it.maVach || "",
       it.tenHang,
@@ -337,6 +343,13 @@ export function warehouseOrderToPrintDetail(order: {
     qty_packed?: number | null;
     barcode?: string | null;
     unit?: string | null;
+    /**
+     * ĐVT / MV đang hiển thị trên lưới web (đã resolve theo catalog + draft chưa
+     * lưu). Có giá trị thì thắng snapshot `unit` / `barcode` của order_items —
+     * In & Excel phải khớp đúng những gì người dùng đang thấy.
+     */
+    display_unit?: string | null;
+    display_barcode?: string | null;
   }>;
 }): PrintOrderDetail {
   const label = (w: {
@@ -360,8 +373,8 @@ export function warehouseOrderToPrintDetail(order: {
         stt: Number((it as { stt?: number | null }).stt ?? 0) || null,
         maHang: it.product_slug || "",
         tenHang: it.product_name,
-        dvt: it.unit || "",
-        maVach: it.barcode || "",
+        dvt: String(it.display_unit ?? "").trim() || it.unit || "",
+        maVach: String(it.display_barcode ?? "").trim() || it.barcode || "",
         parentSku: it.product_slug || "",
         sl: resolvePrintQty({
           status: order.status,

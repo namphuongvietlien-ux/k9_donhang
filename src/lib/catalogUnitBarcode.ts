@@ -16,6 +16,10 @@ export interface CatalogProductRow {
   barcode_2?: string | null;
   unit_2?: string | null;
   price?: number | null;
+  /** Giá bán theo unit_2 (KiotViet dòng quy đổi) — không suy ra từ price × tỷ lệ */
+  price_2?: number | null;
+  /** 1 unit_2 = unit_2_ratio × unit */
+  unit_2_ratio?: number | null;
   parent_sku?: string | null;
 }
 
@@ -25,7 +29,10 @@ export interface SkuUnitOption {
   barcode: string;
   productId: string;
   name: string;
+  /** Giá bán của CHÍNH ĐVT này (ĐVT lớn có giá riêng, không phải giá cơ sở × tỷ lệ) */
   price: number;
+  /** 1 ĐVT này = ratio ĐVT cơ sở (ĐVT cơ sở = 1) */
+  ratio: number;
   /** Nguồn quy cách: unit chính, unit_2, hoặc mã con */
   source: "unit" | "unit_2" | "child";
 }
@@ -74,24 +81,30 @@ export function expandProductUnitOptions(
 ): SkuUnitOption[] {
   const out: SkuUnitOption[] = [];
   const seen = new Set<string>();
+  const basePrice = Number(p.price) || 0;
   const u1 = normUnit(p.unit) || "cái";
   pushOption(out, seen, {
     unit: u1,
     barcode: String(p.barcode ?? "").trim(),
     productId: p.id,
     name: p.name,
-    price: Number(p.price) || 0,
+    price: basePrice,
+    ratio: 1,
     source: sourceOverride || "unit",
   });
   const u2 = normUnit(p.unit_2);
   if (u2) {
+    const ratio = Number(p.unit_2_ratio) > 0 ? Number(p.unit_2_ratio) : 1;
+    // Ưu tiên giá thật của ĐVT lớn; chỉ khi thiếu mới suy ra bằng giá cơ sở × tỷ lệ.
+    const unit2Price = Number(p.price_2) > 0 ? Number(p.price_2) : basePrice * ratio;
     pushOption(out, seen, {
       unit: u2,
       // Không fallback sang barcode chính — để ĐVT2 có thể trống MV
       barcode: String(p.barcode_2 ?? "").trim(),
       productId: p.id,
       name: p.name,
-      price: Number(p.price) || 0,
+      price: unit2Price,
+      ratio,
       source: sourceOverride === "child" ? "child" : "unit_2",
     });
   }
@@ -188,6 +201,77 @@ export function barcodeForUnit(
   const match = resolveUnitOption(options, unit);
   if (!match) return "";
   return String(match.barcode ?? "").trim();
+}
+
+function foldUnitKey(u: string | null | undefined): string {
+  return String(u || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/\s+/g, "");
+}
+
+/**
+ * MOQ = unit_2_ratio khi đặt / soạn theo ĐVT cơ sở.
+ * ĐVT lớn (unit_2) đã là 1 kiện → MOQ = 1.
+ */
+export function resolveLineMoq(
+  product: {
+    unit?: string | null;
+    unit_2?: string | null;
+    unit_2_ratio?: number | null;
+  } | null | undefined,
+  lineUnit: string | null | undefined,
+): number {
+  const ratio = Number(product?.unit_2_ratio);
+  if (!Number.isFinite(ratio) || ratio <= 1) return 1;
+  const u = foldUnitKey(lineUnit);
+  const large = foldUnitKey(product?.unit_2);
+  if (large && u && u === large) return 1;
+  return ratio;
+}
+
+/**
+ * MOQ từ quy cách ĐVT đã index (ratio của unit_2).
+ * @param fallbackRatio unit_2_ratio từ catalog khi options chưa mang ratio
+ */
+export function resolveLineMoqFromOptions(
+  options: SkuUnitOption[],
+  lineUnit: string | null | undefined,
+  fallbackRatio?: number | null,
+): number {
+  const fallback =
+    Number(fallbackRatio) > 1 ? Number(fallbackRatio) : 1;
+  if (!options.length) return fallback;
+  const maxRatio = Math.max(
+    ...options.map((o) => Number(o.ratio) || 1),
+    fallback,
+    1,
+  );
+  if (maxRatio <= 1) return 1;
+  const selected = resolveUnitOption(options, String(lineUnit || ""));
+  if (selected && selected.ratio > 1) return 1;
+  return maxRatio;
+}
+
+/** SL > 0 phải là bội số MOQ. SL = 0 được phép (bỏ dòng / chưa soạn). */
+export function isQtyMultipleOfMoq(qty: number, moq: number): boolean {
+  if (!(moq > 1)) return true;
+  if (!Number.isFinite(qty) || qty < 0) return false;
+  if (qty === 0) return true;
+  const q = Math.round(qty * 1000);
+  const m = Math.round(moq * 1000);
+  return m > 0 && q % m === 0;
+}
+
+/** Làm tròn lên bội số MOQ gần nhất (vd 15, MOQ 10 → 20). */
+export function nearestMoqCeiling(qty: number, moq: number): number {
+  if (!(moq > 1) || !Number.isFinite(qty) || qty <= 0) {
+    return Math.max(0, Number(qty) || 0);
+  }
+  return Math.ceil(qty / moq) * moq;
 }
 
 export function isLoiMaSku(sku: string): boolean {

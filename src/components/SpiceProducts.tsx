@@ -153,7 +153,7 @@ const SpiceProducts = () => {
                       height={400}
                       loading="lazy"
                       decoding="async"
-                      fetchpriority="auto"
+                      fetchPriority="auto"
                       className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500"
                     />
                     

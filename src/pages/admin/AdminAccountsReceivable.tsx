@@ -242,9 +242,10 @@ const AdminAccountsReceivable = () => {
           </CardHeader>
           <CardContent>
             <AdminSearchBar
-              searchQuery={searchQuery}
+              searchValue={searchQuery}
               onSearchChange={setSearchQuery}
               filters={searchFilters}
+              activeFilters={{ status: statusFilter }}
               onFilterChange={(key, value) => {
                 if (key === "status") setStatusFilter(value);
               }}

@@ -51,9 +51,16 @@ import {
 import { getPackingSaveBanner, normalizeOrderCodeText } from "@/lib/packingWindows";
 import {
   filterCatalogSuggestions,
+  resolveCatalogScan,
   scoreCatalogItem,
 } from "@/lib/catalogSearch";
 import { checkCatalogAddBlocked } from "@/lib/catalogAddGuards";
+import {
+  isMedicineCategory,
+  isServiceCatalogItem,
+  SERVICE_PICK_MEDICINE_DESC,
+  SERVICE_PICK_MEDICINE_TITLE,
+} from "@/lib/productCategory";
 import {
   CatalogSuggestItem,
   CatalogSuggestList,
@@ -130,6 +137,7 @@ interface CatalogHit {
   is_locked?: boolean;
   is_out_stock?: boolean;
   is_new?: boolean;
+  category_group?: string | null;
 }
 
 function lineAmount(l: CartLine): number {
@@ -293,6 +301,7 @@ export default function BanKemDvPanel() {
       is_locked?: boolean;
       is_out_stock?: boolean;
       is_new?: boolean;
+      category_group?: string | null;
     })[];
     return rows
       .filter((p) => p.slug)
@@ -309,6 +318,7 @@ export default function BanKemDvPanel() {
         is_locked: !!p.is_locked,
         is_out_stock: !!p.is_out_stock,
         is_new: !!p.is_new,
+        category_group: p.category_group || null,
       }));
   }, [catalog]);
 
@@ -319,20 +329,18 @@ export default function BanKemDvPanel() {
 
   const suggestions = useMemo(() => {
     if (!invoiceLocked) return [];
-    return filterCatalogSuggestions(catalogList, scan, 12);
+    return filterCatalogSuggestions(
+      catalogList.filter((p) => !isServiceCatalogItem(p)),
+      scan,
+      12,
+    );
   }, [scan, catalogList, invoiceLocked]);
 
-  const exactHit = useMemo(() => {
-    const q = normalizeOrderCodeText(scan.trim());
-    if (!q) return null;
-    const hits = catalogList.filter((p) => {
-      const bc = normalizeOrderCodeText(p.barcode || "");
-      const bc2 = normalizeOrderCodeText(p.barcode_2 || "");
-      const slug = normalizeOrderCodeText(p.slug);
-      return (bc && bc === q) || (bc2 && bc2 === q) || (slug && slug === q);
-    });
-    return hits.length === 1 ? hits[0] : null;
-  }, [scan, catalogList]);
+  /** Mã hàng thắng mã vạch; mã vạch dùng chung nhiều mã hàng → bắt chọn tay */
+  const exactScan = useMemo(
+    () => resolveCatalogScan(catalogList, scan),
+    [scan, catalogList],
+  );
 
   const qtyErrors = useMemo(
     () => lines.filter((l) => !(l.quantity > 0)).map((l) => l.key),
@@ -413,13 +421,22 @@ export default function BanKemDvPanel() {
       unitOpts[0];
     const dvt = picked?.unit || p.unit || "cái";
     const ma = normalizeOrderCodeText(p.slug);
-    const kind: SalesLineKind = isSalesServiceLine({
+    const looksService = isSalesServiceLine({
       productSlug: p.slug,
       productName: p.name,
       unit: dvt,
-    })
-      ? "DV"
-      : "HANG";
+    });
+    if (looksService && !isMedicineCategory(p.category_group)) {
+      toast({
+        title: SERVICE_PICK_MEDICINE_TITLE,
+        description: SERVICE_PICK_MEDICINE_DESC,
+        variant: "destructive",
+      });
+      setScan("");
+      scanRef.current?.focus();
+      return;
+    }
+    const kind: SalesLineKind = "HANG";
     const price = picked?.price || p.price || 0;
 
     setLines((prev) => {
@@ -443,8 +460,8 @@ export default function BanKemDvPanel() {
           dvt,
           unitOptions: unitOpts,
           quantity: 1,
-          unitPrice: kind === "HANG" ? price : 0,
-          serviceFee: kind === "DV" ? price : 0,
+          unitPrice: price,
+          serviceFee: 0,
           lineKind: kind,
         },
         ...prev,
@@ -461,12 +478,20 @@ export default function BanKemDvPanel() {
       lockInvoice();
       return;
     }
-    if (exactHit) {
-      addProduct(exactHit);
+    if (exactScan.ambiguous) {
+      toast({
+        title: "Mã vạch đang gắn cho nhiều mã hàng",
+        description: `${scan.trim()} → ${exactScan.skus.join(", ")}. Chọn đúng mã hàng trong gợi ý.`,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (exactScan.hit) {
+      addProduct(exactScan.hit as CatalogHit);
       return;
     }
     if (suggestions[0] && scoreCatalogItem(suggestions[0], scan) >= 1200) {
-      addProduct(suggestions[0]);
+      addProduct(suggestions[0] as CatalogHit);
     }
   };
 
@@ -509,6 +534,22 @@ export default function BanKemDvPanel() {
   };
 
   const setLineKind = (key: string, kind: SalesLineKind) => {
+    if (kind === "DV") {
+      const line = lines.find((l) => l.key === key);
+      const hit = catalogList.find(
+        (p) =>
+          normalizeOrderCodeText(p.slug) ===
+          normalizeOrderCodeText(line?.maHang || ""),
+      );
+      if (!isMedicineCategory(hit?.category_group)) {
+        toast({
+          title: SERVICE_PICK_MEDICINE_TITLE,
+          description: SERVICE_PICK_MEDICINE_DESC,
+          variant: "destructive",
+        });
+        return;
+      }
+    }
     setLines((prev) =>
       prev.map((l) => {
         if (l.key !== key) return l;
@@ -1246,7 +1287,7 @@ export default function BanKemDvPanel() {
                       · {formatMoney(p.price)}₫
                     </>
                   }
-                  onSelect={() => addProduct(p)}
+                  onSelect={() => addProduct(p as CatalogHit)}
                 />
               ))
             )}

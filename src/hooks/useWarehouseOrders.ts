@@ -2,12 +2,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
   generateOrderCode,
+  isQ7PhieuLoai,
+  phieuLoaiToKind,
   type PhieuLoai,
 } from "@/lib/importOrders";
 import {
   inferOrderKind,
+  isQ7InternalKind,
+  orderKindCustomerName,
+  WAREHOUSE_ORDER_KINDS,
   type OrderKind,
 } from "@/lib/warehouseOrders";
+import { assertLineFitsOrderKind, orderKindMixBlockMessage } from "@/lib/orderKindMix";
 import {
   buildOrderSkuSignature,
   inferPackingDayFromCreatedAt,
@@ -22,6 +28,12 @@ import { useProducts, type Product } from "@/hooks/useProducts";
 
 export { warehouseShortLabel };
 
+function isMissingRpc(message?: string | null) {
+  return /does not exist|schema cache|PGRST202|Could not find the function/i.test(
+    message || "",
+  );
+}
+
 export interface WarehouseOrderItem {
   id: string;
   stt?: number | null;
@@ -35,6 +47,7 @@ export interface WarehouseOrderItem {
   line_notes?: string | null;
   barcode?: string | null;
   unit?: string | null;
+  is_gift?: boolean;
   /** Join products — cờ thị giác GAS */
   is_new?: boolean;
   is_out_stock?: boolean;
@@ -46,6 +59,8 @@ export interface WarehouseOrder {
   order_code: string | null;
   is_locked: boolean;
   locked_at: string | null;
+  stt_locked_at: string | null;
+  printed_at: string | null;
   order_kind: OrderKind;
   customer_name: string;
   status: string;
@@ -85,15 +100,18 @@ export interface WarehouseOrderFilters {
   warehouseId?: string | null;
   sourceWarehouseId?: string | null;
   search?: string;
+  /** ISO date yyyy-MM-dd inclusive */
+  dateFrom?: string | null;
+  dateTo?: string | null;
   limit?: number;
 }
 
 const ITEM_SELECT =
-  "id, stt, product_name, product_slug, price, quantity, qty_requested, qty_packed, qty_received, line_notes, barcode, unit";
+  "id, stt, product_name, product_slug, price, quantity, qty_requested, qty_packed, qty_received, line_notes, barcode, unit, is_gift";
 
 /** Cơ bản + nhãn Q4 Cũ/Mới — luôn lấy short_name để UI không hiện Q4_275 */
 const ORDER_SELECT = `
-  id, order_code, is_locked, locked_at, order_kind, customer_name, status, created_at, updated_at, notes,
+  id, order_code, is_locked, locked_at, stt_locked_at, printed_at, order_kind, customer_name, status, created_at, updated_at, notes,
   warehouse_id, source_warehouse_id, packing_date, packing_shift, total_amount,
   source_warehouse:source_warehouse_id ( id, code, name, short_name, print_name, address ),
   warehouse:warehouse_id ( id, code, name, short_name, print_name, address ),
@@ -101,7 +119,7 @@ const ORDER_SELECT = `
 `;
 
 const ORDER_SELECT_BASIC = `
-  id, order_code, is_locked, locked_at, order_kind, customer_name, status, created_at, updated_at, notes,
+  id, order_code, is_locked, locked_at, stt_locked_at, printed_at, order_kind, customer_name, status, created_at, updated_at, notes,
   warehouse_id, source_warehouse_id, packing_date, packing_shift, total_amount,
   source_warehouse:source_warehouse_id ( id, code, name ),
   warehouse:warehouse_id ( id, code, name ),
@@ -184,11 +202,17 @@ function attachProductFlags(
   });
 }
 
-function sortOrderItemsByStt<T extends { stt?: number | null }>(items: T[]): T[] {
+function sortOrderItemsByStt<T extends { stt?: number | null; id?: string }>(
+  items: T[],
+): T[] {
   return [...items].sort((a, b) => {
-    const aStt = Number(a.stt ?? Number.MAX_SAFE_INTEGER);
-    const bStt = Number(b.stt ?? Number.MAX_SAFE_INTEGER);
-    return aStt - bStt;
+    const aStt = Number(a.stt);
+    const bStt = Number(b.stt);
+    const aOk = Number.isFinite(aStt) && aStt > 0;
+    const bOk = Number.isFinite(bStt) && bStt > 0;
+    if (aOk && bOk && aStt !== bStt) return aStt - bStt;
+    if (aOk !== bOk) return aOk ? -1 : 1;
+    return String(a.id || "").localeCompare(String(b.id || ""));
   });
 }
 
@@ -208,6 +232,8 @@ function mapOrder(row: Record<string, unknown>): WarehouseOrder {
     order_code: code,
     is_locked: !!row.is_locked,
     locked_at: (row.locked_at as string) || null,
+    stt_locked_at: (row.stt_locked_at as string) || null,
+    printed_at: (row.printed_at as string) || null,
     order_kind: (row.order_kind as OrderKind) || inferOrderKind(code),
     customer_name: (row.customer_name as string) || "",
     status: (row.status as string) || "pending",
@@ -307,6 +333,97 @@ async function getNextOrderItemStt(orderId: string): Promise<number> {
   return Number((data as { stt?: number | null } | null)?.stt ?? 0) + 1;
 }
 
+async function fetchMixHintsBySlug(slugs: string[]) {
+  const unique = [
+    ...new Set(slugs.map((s) => normalizeOrderCodeText(s)).filter(Boolean)),
+  ];
+  if (!unique.length) return new Map<string, Record<string, string | null>>();
+  let select = "slug, name, category_group, sku_industry, sku_detail";
+  let { data, error } = await supabase
+    .from("products")
+    .select(select)
+    .in("slug", unique);
+  if (error && /sku_industry|sku_detail/i.test(error.message || "")) {
+    const retry = await supabase
+      .from("products")
+      .select("slug, name, category_group")
+      .in("slug", unique);
+    data = retry.data;
+    error = retry.error;
+  }
+  if (error) throw error;
+  const map = new Map<string, Record<string, string | null>>();
+  for (const row of (data as Record<string, string | null>[] | null) || []) {
+    const key = normalizeOrderCodeText(row.slug);
+    if (key) map.set(key, row);
+  }
+  return map;
+}
+
+async function assertOrderLinesFitKind(
+  kind: string | null | undefined,
+  lines: { productSlug?: string | null; productName?: string | null }[],
+) {
+  if (kind !== "DH" && kind !== "DT") return;
+  const hints = await fetchMixHintsBySlug(
+    lines.map((l) => l.productSlug || ""),
+  );
+  for (const line of lines) {
+    const slug = normalizeOrderCodeText(line.productSlug || "");
+    const hint = hints.get(slug) || {
+      slug: line.productSlug || "",
+      name: line.productName || "",
+    };
+    const check = assertLineFitsOrderKind(kind, hint);
+    const mixMessage = orderKindMixBlockMessage(check);
+    if (mixMessage) throw new Error(mixMessage);
+  }
+}
+
+export async function markWarehouseOrderPrinted(orderId: string) {
+  const { error } = await supabase.rpc(
+    "mark_warehouse_order_printed" as never,
+    { _order_id: orderId } as never,
+  );
+  if (error && /mark_warehouse_order_printed|schema cache|does not exist/i.test(error.message || "")) {
+    const { error: lockErr } = await supabase.rpc(
+      "lock_warehouse_order_stt" as never,
+      { _order_id: orderId } as never,
+    );
+    if (lockErr) {
+      await supabase
+        .from("orders")
+        .update({
+          stt_locked_at: new Date().toISOString(),
+          printed_at: new Date().toISOString(),
+        } as never)
+        .eq("id", orderId);
+      return;
+    }
+    await supabase
+      .from("orders")
+      .update({ printed_at: new Date().toISOString() } as never)
+      .eq("id", orderId);
+    return;
+  }
+  if (error) throw error;
+}
+
+async function lockOrderStt(orderId: string) {
+  const { error } = await supabase.rpc(
+    "lock_warehouse_order_stt" as never,
+    { _order_id: orderId } as never,
+  );
+  if (error && /lock_warehouse_order_stt|schema cache|does not exist/i.test(error.message || "")) {
+    await supabase
+      .from("orders")
+      .update({ stt_locked_at: new Date().toISOString() } as never)
+      .eq("id", orderId);
+    return;
+  }
+  if (error) throw error;
+}
+
 async function loadOrderTelegramCtx(orderId: string) {
   const { data } = await supabase
     .from("orders")
@@ -331,6 +448,38 @@ async function loadOrderTelegramCtx(orderId: string) {
   };
 }
 
+function applyWarehouseOrderFilters<T extends { eq: (c: string, v: unknown) => T; in: (c: string, v: unknown[]) => T; or: (c: string) => T; gte: (c: string, v: string) => T; lte: (c: string, v: string) => T }>(
+  q: T,
+  filters: WarehouseOrderFilters,
+): T {
+  let next = q;
+  if (filters.kind && filters.kind !== "ALL") {
+    next = next.eq("order_kind" as never, filters.kind);
+  } else {
+    next = next.in("order_kind" as never, [...WAREHOUSE_ORDER_KINDS]);
+  }
+  if (filters.status && filters.status !== "ALL") {
+    next = next.eq("status", filters.status);
+  }
+  if (filters.warehouseId) {
+    next = next.eq("warehouse_id" as never, filters.warehouseId);
+  }
+  if (filters.sourceWarehouseId) {
+    next = next.eq("source_warehouse_id" as never, filters.sourceWarehouseId);
+  }
+  if (filters.search?.trim()) {
+    const s = filters.search.trim();
+    next = next.or(`order_code.ilike.%${s}%,customer_name.ilike.%${s}%`);
+  }
+  if (filters.dateFrom) {
+    next = next.gte("created_at", `${filters.dateFrom}T00:00:00+07:00`);
+  }
+  if (filters.dateTo) {
+    next = next.lte("created_at", `${filters.dateTo}T23:59:59.999+07:00`);
+  }
+  return next;
+}
+
 export function useWarehouseOrders(filters: WarehouseOrderFilters = {}) {
   const { products: sharedProducts = [] } = useProducts();
   const productSignature = sharedProducts
@@ -340,57 +489,26 @@ export function useWarehouseOrders(filters: WarehouseOrderFilters = {}) {
   return useQuery({
     queryKey: ["warehouse-orders", filters, productSignature],
     queryFn: async () => {
-      let q = supabase
-        .from("orders")
-        .select(ORDER_SELECT)
-        .order("created_at", { ascending: false })
-        .limit(filters.limit ?? 150);
-
-      if (filters.kind && filters.kind !== "ALL") {
-        q = q.eq("order_kind" as never, filters.kind);
-      } else {
-        q = q.in("order_kind" as never, ["DH", "DC"]);
-      }
-
-      if (filters.status && filters.status !== "ALL") {
-        q = q.eq("status", filters.status);
-      }
-      if (filters.warehouseId) {
-        q = q.eq("warehouse_id" as never, filters.warehouseId);
-      }
-      if (filters.sourceWarehouseId) {
-        q = q.eq("source_warehouse_id" as never, filters.sourceWarehouseId);
-      }
-      if (filters.search?.trim()) {
-        const s = filters.search.trim();
-        q = q.or(`order_code.ilike.%${s}%,customer_name.ilike.%${s}%`);
-      }
+      let q = applyWarehouseOrderFilters(
+        supabase
+          .from("orders")
+          .select(ORDER_SELECT)
+          .order("created_at", { ascending: false })
+          .order("stt", { referencedTable: "order_items", ascending: true })
+          .limit(filters.limit ?? 150),
+        filters,
+      );
 
       const { data, error } = await q;
-      if (error && /short_name|print_name|address/i.test(error.message || "")) {
-        let q2 = supabase
-          .from("orders")
-          .select(ORDER_SELECT_BASIC)
-          .order("created_at", { ascending: false })
-          .limit(filters.limit ?? 150);
-        if (filters.kind && filters.kind !== "ALL") {
-          q2 = q2.eq("order_kind" as never, filters.kind);
-        } else {
-          q2 = q2.in("order_kind" as never, ["DH", "DC"]);
-        }
-        if (filters.status && filters.status !== "ALL") {
-          q2 = q2.eq("status", filters.status);
-        }
-        if (filters.warehouseId) {
-          q2 = q2.eq("warehouse_id" as never, filters.warehouseId);
-        }
-        if (filters.sourceWarehouseId) {
-          q2 = q2.eq("source_warehouse_id" as never, filters.sourceWarehouseId);
-        }
-        if (filters.search?.trim()) {
-          const s = filters.search.trim();
-          q2 = q2.or(`order_code.ilike.%${s}%,customer_name.ilike.%${s}%`);
-        }
+      if (error && /short_name|print_name|address|is_gift|stt_locked_at|printed_at/i.test(error.message || "")) {
+        const q2 = applyWarehouseOrderFilters(
+          supabase
+            .from("orders")
+            .select(ORDER_SELECT_BASIC.replace(", is_gift", ""))
+            .order("created_at", { ascending: false })
+            .limit(filters.limit ?? 150),
+          filters,
+        );
         const retry = await q2;
         if (retry.error) throw retry.error;
         return ((retry.data as unknown as Record<string, unknown>[]) || []).map(
@@ -420,12 +538,13 @@ export function useWarehouseOrder(orderId: string | null) {
         .from("orders")
         .select(ORDER_SELECT)
         .eq("id", orderId!)
+        .order("stt", { referencedTable: "order_items", ascending: true })
         .single();
 
-      if (error && /short_name|print_name|address/i.test(error.message || "")) {
+      if (error && /short_name|print_name|address|is_gift|stt_locked_at|printed_at/i.test(error.message || "")) {
         const retry = await supabase
           .from("orders")
-          .select(ORDER_SELECT_BASIC)
+          .select(ORDER_SELECT_BASIC.replace(", is_gift", ""))
           .eq("id", orderId!)
           .single();
         data = retry.data;
@@ -474,6 +593,8 @@ export type SaveOrderInput = {
     unit?: string | null;
     /** Có sẵn từ catalog; mã ngoài để null → auto-upsert */
     productId?: string | null;
+    isGift?: boolean;
+    giftRuleId?: string | null;
   }[];
 };
 
@@ -548,11 +669,12 @@ export function useWarehouseOrderMutations() {
         }
       }
 
-      const kind = input.loaiPhieu === "DonHang" ? "DH" : "DC";
+      const kind = phieuLoaiToKind(input.loaiPhieu);
+      await assertOrderLinesFitKind(kind, valid);
 
-      // RULE: DH → kho xuất bắt buộc Q7
+      // RULE: DH/DT → kho xuất bắt buộc Q7
       let sourceWarehouseId = input.sourceWarehouseId;
-      if (kind === "DH") {
+      if (isQ7InternalKind(kind) || isQ7PhieuLoai(input.loaiPhieu)) {
         sourceWarehouseId = await resolveQ7WarehouseId();
       }
       if (!sourceWarehouseId) throw new Error("Thiếu kho xuất.");
@@ -572,6 +694,7 @@ export function useWarehouseOrderMutations() {
       const skuQty: Record<string, number> = {};
       let totalQty = 0;
       for (const l of valid) {
+        if (l.isGift) continue;
         totalQty += l.quantity;
         const k = normalizeOrderCodeText(l.productSlug || l.productName);
         if (k) skuQty[k] = (skuQty[k] || 0) + l.quantity;
@@ -605,8 +728,7 @@ export function useWarehouseOrderMutations() {
           order_code: orderCode,
           order_kind: kind,
           customer_name:
-            input.customerName ||
-            (kind === "DH" ? "Đơn hàng nội bộ" : "Điều chuyển nội bộ"),
+            input.customerName || orderKindCustomerName(kind),
           warehouse_id: input.destWarehouseId,
           source_warehouse_id: sourceWarehouseId,
           packing_date: inferred.win.packingDayStr,
@@ -631,13 +753,14 @@ export function useWarehouseOrderMutations() {
       const items = valid.map((l, index) => {
         const slug = normalizeOrderCodeText(l.productSlug || "");
         const pid = productIds.get(slug) || l.productId || null;
+        const isGift = !!l.isGift;
         return {
           order_id: orderId,
           stt: nextStt + index,
           product_name: l.productName,
           product_slug: l.productSlug,
           product_image: null,
-          price: l.price || 0,
+          price: isGift ? 0 : l.price || 0,
           quantity: l.quantity,
           qty_requested: l.quantity,
           qty_packed: null,
@@ -645,30 +768,70 @@ export function useWarehouseOrderMutations() {
           shipping_fee: 0,
           barcode: l.barcode || null,
           unit: l.unit || null,
+          is_gift: isGift,
+          line_notes: isGift ? "Hàng tặng kèm" : null,
+          ...(isGift && l.giftRuleId ? { gift_rule_id: l.giftRuleId } : {}),
           ...(pid ? { product_id: pid } : {}),
         };
       });
 
-      const { error: itemsErr } = await supabase
-        .from("order_items")
-        .insert(items as never);
+      const insertItems = async (rows: typeof items) =>
+        supabase.from("order_items").insert(rows as never);
+
+      let { error: itemsErr } = await insertItems(items);
+      if (itemsErr && /is_gift|gift_of|gift_rule_id/i.test(itemsErr.message || "")) {
+        const stripped = items.map((row) => {
+          const { is_gift: _g, gift_rule_id: _r, ...rest } = row as typeof row & {
+            is_gift?: boolean;
+            gift_rule_id?: string;
+          };
+          void _g;
+          void _r;
+          return rest;
+        });
+        const retry = await insertItems(stripped as typeof items);
+        itemsErr = retry.error;
+      }
+      if (itemsErr && /product_id/i.test(itemsErr.message || "")) {
+        const stripped = items.map(({ product_id: _pid, is_gift: _g, ...rest }) => {
+          void _pid;
+          void _g;
+          return rest;
+        });
+        const retry = await insertItems(stripped as typeof items);
+        itemsErr = retry.error;
+      }
       if (itemsErr) {
-        // Fallback: schema chưa có cột product_id
-        if (/product_id/i.test(itemsErr.message || "")) {
-          const stripped = items.map(({ product_id: _pid, ...rest }) => {
-            void _pid;
-            return rest;
-          });
-          const { error: retryErr } = await supabase
-            .from("order_items")
-            .insert(stripped as never);
-          if (retryErr) {
-            await supabase.from("orders").delete().eq("id", orderId);
-            throw new Error(retryErr.message);
-          }
-        } else {
-          await supabase.from("orders").delete().eq("id", orderId);
-          throw new Error(itemsErr.message);
+        await supabase.from("orders").delete().eq("id", orderId);
+        throw new Error(itemsErr.message);
+      }
+
+      const { error: finalizeErr } = await supabase.rpc(
+        "finalize_warehouse_order" as never,
+        { _order_id: orderId } as never,
+      );
+      if (finalizeErr) {
+        const { error: giftErr } = await supabase.rpc(
+          "expand_order_gifts" as never,
+          { _order_id: orderId } as never,
+        );
+        const { error: deductErr } = await supabase.rpc(
+          "deduct_order_stock" as never,
+          { _order_id: orderId } as never,
+        );
+        if (deductErr && !isMissingRpc(deductErr.message)) {
+          throw new Error(
+            `Đã lưu phiếu nhưng chưa trừ tồn: ${deductErr.message}`,
+          );
+        }
+        if (
+          giftErr &&
+          !isMissingRpc(giftErr.message) &&
+          deductErr &&
+          !isMissingRpc(deductErr.message) &&
+          !isMissingRpc(finalizeErr.message)
+        ) {
+          throw new Error(finalizeErr.message);
         }
       }
 
@@ -676,7 +839,7 @@ export function useWarehouseOrderMutations() {
       void notifyWarehouseEvent({
         event: "order_created",
         soPhieu: code,
-        khoXuat: kind === "DH" ? "Q7" : "—",
+        khoXuat: isQ7InternalKind(kind) ? "Q7" : "—",
         khoNhan: "—",
         extra: `${valid.length} dòng · ${kind}`,
       });
@@ -713,7 +876,7 @@ export function useWarehouseOrderMutations() {
       if (input.destWarehouseId) patch.warehouse_id = input.destWarehouseId;
 
       if (input.sourceWarehouseId) {
-        if (ord.order_kind === "DH") {
+        if (isQ7InternalKind(ord.order_kind)) {
           patch.source_warehouse_id = await resolveQ7WarehouseId();
         } else {
           patch.source_warehouse_id = input.sourceWarehouseId;
@@ -734,6 +897,13 @@ export function useWarehouseOrderMutations() {
       }
 
       if (input.lines) {
+        await assertOrderLinesFitKind(
+          ord.order_kind || inferOrderKind(undefined),
+          input.lines.map((l) => ({
+            productSlug: l.productSlug,
+            productName: l.productName,
+          })),
+        );
         for (const line of input.lines) {
           if (line.itemId) {
             const { error } = await supabase
@@ -811,6 +981,8 @@ export function useWarehouseOrderMutations() {
       itemId: string;
       unit: string;
       barcode: string | null;
+      /** Đơn giá của quy cách ĐVT mới — bỏ trống nếu không muốn đổi giá */
+      price?: number | null;
       /** Ghi chú audit gắn line_notes */
       auditNote?: string | null;
     }) => {
@@ -851,10 +1023,17 @@ export function useWarehouseOrderMutations() {
           .join("\n");
       }
 
+      const nextPrice =
+        input.price != null && Number.isFinite(Number(input.price))
+          ? Math.max(0, Number(input.price))
+          : null;
+
       const patch: Record<string, unknown> = {
         unit,
         barcode: input.barcode,
       };
+      // Đổi ĐVT → đơn giá phải theo quy cách mới (ĐVT lớn có giá riêng)
+      if (nextPrice != null) patch.price = nextPrice;
       if (input.auditNote) patch.line_notes = lineNotes;
 
       const { error } = await supabase
@@ -863,9 +1042,14 @@ export function useWarehouseOrderMutations() {
         .eq("id", input.itemId);
       if (error) {
         if (/barcode|unit|line_notes/i.test(error.message || "")) {
+          const fallback: Record<string, unknown> = {
+            unit,
+            barcode: input.barcode,
+          };
+          if (nextPrice != null) fallback.price = nextPrice;
           const { error: retry } = await supabase
             .from("order_items")
-            .update({ unit, barcode: input.barcode } as never)
+            .update(fallback as never)
             .eq("id", input.itemId);
           if (retry) throw retry;
         } else {
@@ -894,6 +1078,19 @@ export function useWarehouseOrderMutations() {
       const name = String(input.productName || "").trim();
       if (!slug) throw new Error("Thiếu Mã hàng (SKU).");
       if (!name) throw new Error(`Thiếu tên hàng cho mã ${slug}.`);
+
+      const { data: host, error: hostErr } = await supabase
+        .from("orders")
+        .select("order_kind, order_code")
+        .eq("id", input.orderId)
+        .single();
+      if (hostErr) throw hostErr;
+      const hostKind =
+        (host as { order_kind?: string | null }).order_kind ||
+        inferOrderKind((host as { order_code?: string | null }).order_code);
+      await assertOrderLinesFitKind(hostKind, [
+        { productSlug: slug, productName: name },
+      ]);
 
       await revertToPendingIfProcessing(input.orderId);
 
@@ -965,6 +1162,13 @@ export function useWarehouseOrderMutations() {
   const cancelOrder = useMutation({
     mutationFn: async (orderId: string) => {
       const ctx = await loadOrderTelegramCtx(orderId);
+      const { error: restoreErr } = await supabase.rpc(
+        "restore_order_stock" as never,
+        { _order_id: orderId } as never,
+      );
+      if (restoreErr && !/does not exist|schema cache|PGRST202/i.test(restoreErr.message || "")) {
+        throw restoreErr;
+      }
       const { error } = await supabase
         .from("orders")
         .update({ status: "cancelled" } as never)
@@ -998,6 +1202,13 @@ export function useWarehouseOrderMutations() {
         .update({ status: "pending" } as never)
         .eq("id", orderId);
       if (error) throw error;
+      const { error: deductErr } = await supabase.rpc(
+        "deduct_order_stock" as never,
+        { _order_id: orderId } as never,
+      );
+      if (deductErr && !/does not exist|schema cache|PGRST202/i.test(deductErr.message || "")) {
+        throw deductErr;
+      }
       void notifyWarehouseEvent({
         event: "order_restored",
         ...ctx,
@@ -1040,6 +1251,7 @@ export function useWarehouseOrderMutations() {
 
   const setOrderLock = useMutation({
     mutationFn: async (input: { orderId: string; isLocked: boolean }) => {
+      if (input.isLocked) await lockOrderStt(input.orderId);
       const { error } = await supabase
         .from("orders")
         .update({
@@ -1047,6 +1259,24 @@ export function useWarehouseOrderMutations() {
           locked_at: input.isLocked ? new Date().toISOString() : null,
         } as never)
         .eq("id", input.orderId);
+      if (error) throw error;
+    },
+    onSuccess: invalidate,
+  });
+
+  const markOrderPrintedMutation = useMutation({
+    mutationFn: async (orderId: string) => {
+      await markWarehouseOrderPrinted(orderId);
+    },
+    onSuccess: invalidate,
+  });
+
+  const emergencyUnlockOrder = useMutation({
+    mutationFn: async (input: { orderId: string; reason: string }) => {
+      const { error } = await supabase.rpc(
+        "admin_unlock_order" as never,
+        { _order_id: input.orderId, _reason: input.reason } as never,
+      );
       if (error) throw error;
     },
     onSuccess: invalidate,
@@ -1126,11 +1356,25 @@ export function useWarehouseOrderMutations() {
 
       const { data: ord, error: loadErr } = await supabase
         .from("orders")
-        .select("status")
+        .select("status, stock_posted_at")
         .eq("id", input.orderId)
         .single();
-      if (loadErr) throw loadErr;
-      const st = (ord as { status: string }).status;
+      let alreadyPosted = false;
+      let st = "";
+      if (loadErr && /stock_posted_at|column/i.test(loadErr.message || "")) {
+        const fb = await supabase
+          .from("orders")
+          .select("status")
+          .eq("id", input.orderId)
+          .single();
+        if (fb.error) throw fb.error;
+        st = (fb.data as { status: string }).status;
+      } else if (loadErr) {
+        throw loadErr;
+      } else {
+        st = (ord as { status: string }).status;
+        alreadyPosted = !!(ord as { stock_posted_at?: string | null }).stock_posted_at;
+      }
       if (st === "completed") throw new Error("Phiếu đã nhận rồi.");
       if (st === "cancelled") throw new Error("Phiếu đã hủy.");
 
@@ -1142,6 +1386,7 @@ export function useWarehouseOrderMutations() {
         if (error) throw error;
       }
 
+      if (!alreadyPosted) {
       for (const line of input.lines) {
         const deduct = line.qtyReceived;
         if (deduct <= 0 || !line.productSlug) continue;
@@ -1244,6 +1489,7 @@ export function useWarehouseOrderMutations() {
             .eq("id", productId);
         }
       }
+      }
 
       const { error } = await supabase
         .from("orders")
@@ -1258,7 +1504,9 @@ export function useWarehouseOrderMutations() {
       void notifyWarehouseEvent({
         event: "order_received",
         ...ctx,
-        extra: `Trừ tồn theo ${input.lines.length} dòng nhận`,
+      extra: alreadyPosted
+        ? `Đã nhận ${input.lines.length} dòng (tồn trừ lúc tạo đơn)`
+        : `Trừ tồn theo ${input.lines.length} dòng nhận`,
       });
     },
     onSuccess: async () => {
@@ -1283,5 +1531,7 @@ export function useWarehouseOrderMutations() {
     restoreOrder,
     setOrderStatus,
     setOrderLock,
+    markOrderPrinted: markOrderPrintedMutation,
+    emergencyUnlockOrder,
   };
 }
