@@ -35,6 +35,7 @@ import InternalTransferBoard from "@/components/admin/InternalTransferBoard";
 import InternalDispatchWorkspace from "@/components/admin/InternalDispatchWorkspace";
 import WarehouseOrderDetail from "@/components/admin/WarehouseOrderDetail";
 import PhonePackReceiveFlow from "@/components/admin/PhonePackReceiveFlow";
+import CatalogChangeHistoryPanel from "@/components/admin/CatalogChangeHistoryPanel";
 import { isPhonePackDemo } from "@/lib/phonePackDemo";
 import DataImport from "@/components/admin/DataImport";
 import {
@@ -92,6 +93,7 @@ type AppTab =
   | "manage"
   | "receive"
   | "packing"
+  | "catalog-history"
   | "internal-dispatch"
   | "xb"
   | "admin";
@@ -104,6 +106,7 @@ const NAV: { id: AppTab; label: string; icon: typeof PenLine }[] = [
   { id: "manage", label: "Quản Lý", icon: ClipboardList },
   { id: "receive", label: "Xác Nhận", icon: Package },
   { id: "packing", label: "Soạn Hàng", icon: Package },
+  { id: "catalog-history", label: "Lịch sử ĐVT", icon: FileSpreadsheet },
   { id: "internal-dispatch", label: "Xuất Nội Bộ", icon: ArrowRightLeft },
   { id: "admin", label: "Quản trị", icon: Settings },
 ];
@@ -521,6 +524,7 @@ export default function WarehousePortal() {
       tabFromUrl === "manage" ||
       tabFromUrl === "receive" ||
       tabFromUrl === "packing" ||
+      tabFromUrl === "catalog-history" ||
       tabFromUrl === "internal-dispatch" ||
       tabFromUrl === "admin"
     ) {
@@ -541,6 +545,7 @@ export default function WarehousePortal() {
       tabFromUrl === "manage" ||
       tabFromUrl === "receive" ||
       tabFromUrl === "packing" ||
+      tabFromUrl === "catalog-history" ||
       tabFromUrl === "internal-dispatch" ||
       tabFromUrl === "admin"
     ) {
@@ -771,12 +776,19 @@ export default function WarehousePortal() {
           </>
         )}
 
+        {tab === "catalog-history" && <CatalogChangeHistoryPanel />}
+
         {tab === "packing" && (
           <>
             <div className="md:hidden">
               <PhonePackReceiveFlow mode="pack" />
             </div>
             <div className="hidden space-y-6 md:block">
+              <div className="flex justify-end">
+                <Button type="button" variant="outline" onClick={() => selectTab("catalog-history")}>
+                  Lịch sử ĐVT / mã vạch để cập nhật MISA
+                </Button>
+              </div>
               <DuplicateAlertBanner />
               <PackingWeekCalendar
                 onSelectOrder={(id) => setPackDetailId(id)}

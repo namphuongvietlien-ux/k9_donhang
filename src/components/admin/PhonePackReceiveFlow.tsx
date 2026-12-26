@@ -104,6 +104,11 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
     inCatalog: boolean;
   }>(null);
   const [unitFormOpen, setUnitFormOpen] = useState(false);
+  const [unitKind, setUnitKind] = useState<"barcode_replace" | "unit_add" | null>(null);
+  const [unitReview, setUnitReview] = useState(false);
+  const [unitAck, setUnitAck] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [attachItemId, setAttachItemId] = useState("");
   const [newUnit, setNewUnit] = useState("");
   const [newRatio, setNewRatio] = useState("1");
   const [newBarcode, setNewBarcode] = useState("");
@@ -372,31 +377,106 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
     }
   };
 
+  const catalogForSlug = (slug: string) =>
+    catalog.find(
+      (p) => normalizeOrderCodeText(p.slug || "") === normalizeOrderCodeText(slug),
+    ) || null;
+
+  const openUnitFlow = (
+    kind: "barcode_replace" | "unit_add",
+    slug: string,
+    barcode = "",
+  ) => {
+    const product = catalogForSlug(slug);
+    setUnitKind(kind);
+    setUnitReview(false);
+    setUnitAck(false);
+    setUnitFormOpen(true);
+    setNewBarcode(barcode);
+    if (kind === "barcode_replace") {
+      setNewUnit(product?.unit || active?.unit || "cái");
+      setNewRatio("1");
+    } else {
+      setNewUnit("");
+      setNewRatio("");
+    }
+  };
+
+  const closeUnitFlow = () => {
+    setUnitFormOpen(false);
+    setUnitKind(null);
+    setUnitReview(false);
+    setUnitAck(false);
+    setAttachOpen(false);
+    setNewUnit("");
+    setNewRatio("1");
+    setNewBarcode("");
+  };
+
+  const reviewUnit = () => {
+    const slug = active?.product_slug || (attachItemId
+      ? order?.order_items.find((it) => it.id === attachItemId)?.product_slug
+      : offOrder?.slug);
+    if (!slug || !unitKind) return;
+    if (!newBarcode.trim()) {
+      toast({
+        title: "Thiếu mã vạch",
+        description: "Quét mã vạch trên hàng thật rồi mới xác nhận.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (unitKind === "unit_add") {
+      const ratio = Number(String(newRatio).replace(",", "."));
+      if (!newUnit.trim() || !Number.isFinite(ratio) || ratio <= 1) {
+        toast({
+          title: "Thiếu ĐVT hoặc tỷ lệ",
+          description: "Chọn Hộp, Lốc hoặc Thùng và nhập 1 ĐVT mới bằng bao nhiêu ĐVT cơ sở.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
+    setUnitAck(false);
+    setUnitReview(true);
+  };
+
   const saveUnit = async () => {
-    const slug = active?.product_slug || offOrder?.slug;
-    if (!slug) return;
+    const attached = attachItemId
+      ? order?.order_items.find((it) => it.id === attachItemId)
+      : null;
+    const slug = active?.product_slug || attached?.product_slug || offOrder?.slug;
+    if (!slug || !unitKind || !unitAck) return;
     setBusy(true);
     try {
-      await saveProductUnitBarcode({
+      const product = catalogForSlug(slug);
+      const ratio =
+        unitKind === "barcode_replace"
+          ? Number(product?.unit_2_ratio) > 1 &&
+            newUnit.trim().toLowerCase() === String(product?.unit_2 || "").trim().toLowerCase()
+            ? Number(product?.unit_2_ratio)
+            : 1
+          : Number(String(newRatio).replace(",", ".")) || 0;
+      const saved = await saveProductUnitBarcode({
         slug,
         unit: newUnit,
         barcode: newBarcode,
-        ratio: Number(String(newRatio).replace(",", ".")) || 0,
+        ratio,
+        kind: unitKind,
+        orderCode: order?.order_code || undefined,
       });
       await refreshProducts();
       toast({
-        title: "Đã lưu đơn vị tính",
-        description: `${slug}: ${newUnit.trim()} · tỷ lệ ${newRatio}${
-          newBarcode.trim() ? ` · MV ${newBarcode.trim()}` : ""
-        }`,
+        title: unitKind === "barcode_replace" ? "Đã đổi mã vạch" : "Đã thêm đơn vị tính",
+        description: `${slug}: ${newUnit.trim()} · MV ${newBarcode.trim()}${
+          saved.oldBarcode ? ` · mã cũ ${saved.oldBarcode} vẫn quét được` : ""
+        }. Đã ghi vào lịch sử cập nhật MISA.`,
       });
-      setUnitFormOpen(false);
-      setNewUnit("");
-      setNewRatio("1");
-      setNewBarcode("");
+      closeUnitFlow();
+      setOffOrder(null);
     } catch (e) {
       toast({
-        title: "Không lưu được đơn vị tính",
+        title: "Không lưu được thay đổi",
         description: e instanceof Error ? e.message : "Lỗi",
         variant: "destructive",
       });
@@ -725,16 +805,27 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
               OK
             </Button>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full"
-            data-testid="phone-add-unit"
-            onClick={() => setUnitFormOpen(true)}
-          >
-            <Plus className="mr-1 h-4 w-4" />
-            Thêm đơn vị tính / mã vạch
-          </Button>
+          <div className="grid grid-cols-1 gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              data-testid="phone-replace-barcode"
+              onClick={() => openUnitFlow("barcode_replace", active.product_slug || "")}
+            >
+              Mã vạch đã đổi
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              data-testid="phone-add-unit"
+              onClick={() => openUnitFlow("unit_add", active.product_slug || "")}
+            >
+              <Plus className="mr-1 h-4 w-4" />
+              Thêm ĐVT hộp / lốc / thùng
+            </Button>
+          </div>
         </div>
       )}
 
@@ -784,61 +875,173 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
               Thêm vào đơn
             </Button>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full"
-            onClick={() => setUnitFormOpen(true)}
-          >
-            Thêm đơn vị tính / mã vạch
-          </Button>
+          {!offOrder.inCatalog && /^\d{6,}$/.test(offOrder.code) && (
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              data-testid="phone-attach-barcode"
+              onClick={() => {
+                setAttachOpen(true);
+                setAttachItemId(order?.order_items[0]?.id || "");
+              }}
+            >
+              Mã vạch mới của hàng trên đơn
+            </Button>
+          )}
         </div>
       )}
 
-      {unitFormOpen && (
-        <div className="rounded-xl border bg-card p-3 space-y-2" data-testid="phone-unit-form">
-          <div className="font-semibold">Thêm đơn vị tính</div>
+      {attachOpen && order && offOrder && (
+        <div className="rounded-xl border bg-card p-3 space-y-2" data-testid="phone-attach-form">
+          <div className="font-semibold">Gắn mã vạch mới</div>
           <p className="text-xs text-muted-foreground">
-            Lưu ĐVT, tỷ lệ quy đổi và mã vạch vào danh mục.
+            Mã vừa quét: <span className="font-mono">{offOrder.code}</span>. Chọn đúng mã hàng trên đơn. Chưa lưu ở bước này.
           </p>
-          <Input
-            data-testid="phone-unit-name"
-            value={newUnit}
-            onChange={(e) => setNewUnit(e.target.value)}
-            placeholder="Đơn vị tính, ví dụ Thùng"
-          />
-          <Input
-            data-testid="phone-unit-ratio"
-            value={newRatio}
-            onChange={(e) => setNewRatio(e.target.value)}
-            placeholder="1 ĐVT mới = ? ĐVT cơ sở"
-            inputMode="decimal"
-          />
+          <select
+            className="h-11 w-full rounded-md border bg-background px-3 text-sm"
+            data-testid="phone-attach-line"
+            value={attachItemId}
+            onChange={(e) => setAttachItemId(e.target.value)}
+          >
+            {order.order_items.map((it) => (
+              <option key={it.id} value={it.id}>
+                {it.product_slug} · {it.product_name}
+              </option>
+            ))}
+          </select>
           <div className="flex gap-2">
-            <Input
-              data-testid="phone-unit-barcode"
-              value={newBarcode}
-              onChange={(e) => setNewBarcode(e.target.value)}
-              placeholder="Mã vạch — quét hoặc nhập tay"
-            />
-            <Button type="button" variant="outline" onClick={() => setUnitScan(true)}>
-              <Camera className="h-4 w-4" />
-            </Button>
-          </div>
-          <div className="flex gap-2">
-            <Button type="button" variant="outline" className="flex-1" onClick={() => setUnitFormOpen(false)}>
-              Đóng
+            <Button type="button" variant="outline" className="flex-1" onClick={() => setAttachOpen(false)}>
+              Hủy
             </Button>
             <Button
               type="button"
               className="flex-1"
-              data-testid="phone-save-unit"
-              disabled={busy}
-              onClick={() => void saveUnit()}
+              data-testid="phone-attach-next"
+              onClick={() => {
+                const line = order.order_items.find((it) => it.id === attachItemId);
+                if (!line?.product_slug) return;
+                setActiveId(line.id);
+                openUnitFlow("barcode_replace", line.product_slug, offOrder.code);
+              }}
             >
-              Lưu đơn vị
+              Tiếp tục đối chiếu
             </Button>
           </div>
+        </div>
+      )}
+
+      {unitFormOpen && unitKind && (
+        <div className="rounded-xl border bg-card p-3 space-y-2" data-testid="phone-unit-form">
+          <div className="font-semibold">
+            {unitKind === "barcode_replace" ? "Đổi mã vạch" : "Thêm đơn vị tính"}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {unitReview
+              ? "Đối chiếu lại với hàng thật. Chỉ lưu khi đã tick xác nhận."
+              : "Bước 1: nhập thông tin. Bước 2: xác nhận. Chưa ghi danh mục ở bước này."}
+          </p>
+          {!unitReview ? (
+            <>
+              {unitKind === "unit_add" && (
+                <div className="flex flex-wrap gap-2">
+                  {["Hộp", "Lốc", "Thùng"].map((unit) => (
+                    <Button
+                      key={unit}
+                      type="button"
+                      size="sm"
+                      variant={newUnit === unit ? "default" : "outline"}
+                      onClick={() => setNewUnit(unit)}
+                    >
+                      {unit}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <Input
+                data-testid="phone-unit-name"
+                value={newUnit}
+                onChange={(e) => setNewUnit(e.target.value)}
+                placeholder={unitKind === "unit_add" ? "Đơn vị tính" : "ĐVT đang đổi mã vạch"}
+              />
+              {unitKind === "unit_add" && (
+                <Input
+                  data-testid="phone-unit-ratio"
+                  value={newRatio}
+                  onChange={(e) => setNewRatio(e.target.value)}
+                  placeholder="1 ĐVT mới = ? ĐVT cơ sở"
+                  inputMode="decimal"
+                />
+              )}
+              <div className="flex gap-2">
+                <Input
+                  data-testid="phone-unit-barcode"
+                  value={newBarcode}
+                  onChange={(e) => setNewBarcode(e.target.value)}
+                  placeholder="Mã vạch mới — quét hoặc nhập tay"
+                />
+                <Button type="button" variant="outline" onClick={() => setUnitScan(true)}>
+                  <Camera className="h-4 w-4" />
+                </Button>
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" className="flex-1" onClick={closeUnitFlow}>
+                  Đóng
+                </Button>
+                <Button
+                  type="button"
+                  className="flex-1"
+                  data-testid="phone-review-unit"
+                  onClick={reviewUnit}
+                >
+                  Xem lại
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm space-y-1" data-testid="phone-unit-review">
+                <div>Mã hàng: <strong>{active?.product_slug || offOrder?.slug}</strong></div>
+                <div>Tên: {active?.product_name || offOrder?.name || "—"}</div>
+                <div>ĐVT: {newUnit}</div>
+                {unitKind === "unit_add" && <div>Tỷ lệ: 1 {newUnit} = {newRatio} ĐVT cơ sở</div>}
+                <div>Mã vạch mới: <span className="font-mono">{newBarcode}</span></div>
+                {unitKind === "barcode_replace" && (
+                  <div>
+                    Mã vạch cũ:{" "}
+                    <span className="font-mono">
+                      {catalogForSlug(active?.product_slug || offOrder?.slug || "")?.barcode || "chưa có"}
+                    </span>
+                    . Mã cũ vẫn quét được sau khi lưu.
+                  </div>
+                )}
+              </div>
+              <label className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  data-testid="phone-unit-ack"
+                  checked={unitAck}
+                  onChange={(e) => setUnitAck(e.target.checked)}
+                />
+                <span>Tôi đã đối chiếu đúng mã hàng, đúng ĐVT và mã vạch trên hàng thật.</span>
+              </label>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" className="flex-1" onClick={() => setUnitReview(false)}>
+                  Sửa lại
+                </Button>
+                <Button
+                  type="button"
+                  className="flex-1"
+                  data-testid="phone-save-unit"
+                  disabled={busy || !unitAck}
+                  onClick={() => void saveUnit()}
+                >
+                  Lưu và ghi lịch sử
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

@@ -329,13 +329,61 @@ export function demoConfirmReceive(
   ord.totalReceived = ord.order_items.reduce((s, i) => s + (i.qty_received ?? 0), 0);
 }
 
+export type DemoCatalogChange = {
+  id: string;
+  product_slug: string;
+  product_name: string | null;
+  change_kind: "barcode_replace" | "unit_add";
+  unit: string;
+  base_unit: string | null;
+  ratio: number | null;
+  old_barcode: string | null;
+  new_barcode: string | null;
+  order_code: string | null;
+  created_by: string | null;
+  created_at: string;
+  misa_status: "pending" | "updated";
+  misa_marked_at: string | null;
+  misa_marked_by: string | null;
+};
+
+const demoChanges: DemoCatalogChange[] = [];
+
+export function demoCatalogChanges(): DemoCatalogChange[] {
+  return demoChanges.map((row) => ({ ...row }));
+}
+
+export function demoRecordCatalogChange(
+  row: Omit<DemoCatalogChange, "id" | "created_at" | "misa_status" | "misa_marked_at" | "misa_marked_by">,
+) {
+  demoChanges.unshift({
+    ...row,
+    id: `demo-change-${demoChanges.length + 1}`,
+    created_at: new Date().toISOString(),
+    misa_status: "pending",
+    misa_marked_at: null,
+    misa_marked_by: null,
+  });
+}
+
+export function demoMarkCatalogChanges(ids: string[], markedBy: string) {
+  const now = new Date().toISOString();
+  for (const row of demoChanges) {
+    if (!ids.includes(row.id)) continue;
+    row.misa_status = "updated";
+    row.misa_marked_at = now;
+    row.misa_marked_by = markedBy;
+  }
+}
+
 export function demoSaveProductUnit(input: {
   slug: string;
   unit: string;
   barcode: string;
   ratio: number;
   baseUnit: string;
-}) {
+  kind?: "barcode_replace" | "unit_add";
+}): { name: string | null; baseUnit: string; oldBarcode: string | null } {
   const slug = input.slug.trim().toUpperCase();
   const product = store().products.find((p) => String(p.slug).toUpperCase() === slug);
   if (!product) throw new Error(`Không tìm thấy mã ${slug} trong danh mục demo.`);
@@ -343,6 +391,15 @@ export function demoSaveProductUnit(input: {
   const barcode = input.barcode.trim();
   const base = String(product.unit || input.baseUnit || "").trim();
   const fold = (s: string) => s.trim().toLowerCase();
+  const oldBarcode =
+    fold(unit) === fold(base)
+      ? String(product.barcode || "").trim() || null
+      : fold(unit) === fold(String(product.unit_2 || ""))
+        ? String(product.barcode_2 || "").trim() || null
+        : null;
+  if (input.kind === "barcode_replace" && oldBarcode && oldBarcode === barcode) {
+    throw new Error("Mã vạch mới trùng mã vạch đang dùng.");
+  }
   if (!product.unit) product.unit = unit;
   if (fold(unit) === fold(String(product.unit || ""))) {
     if (barcode) product.barcode = barcode;
@@ -371,6 +428,14 @@ export function demoSaveProductUnit(input: {
       product.extra_barcodes = extras;
     }
   }
+  if (oldBarcode && oldBarcode !== barcode) {
+    const extras = product.extra_barcodes ? [...product.extra_barcodes] : [];
+    if (!extras.some((e) => e.barcode === oldBarcode)) {
+      extras.push({ barcode: oldBarcode, unit, ratio: input.ratio > 0 ? input.ratio : 1 });
+      product.extra_barcodes = extras;
+    }
+  }
+  return { name: product.name || null, baseUnit: base || unit, oldBarcode };
 }
 
 export function demoUpdateItemQty(itemId: string, qty: number) {
