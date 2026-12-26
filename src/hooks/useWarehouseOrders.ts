@@ -25,6 +25,15 @@ import { notifyWarehouseEvent } from "@/lib/telegramNotify";
 import { toStockUnitKey } from "@/lib/stockKeys";
 import { ensureProductsForOrderLines } from "@/lib/ensureOrderProducts";
 import { useProducts, type Product } from "@/hooks/useProducts";
+import {
+  demoAddItem,
+  demoConfirmReceive,
+  demoOrder,
+  demoOrders,
+  demoSavePacking,
+  demoUpdateItemQty,
+  isPhonePackDemo,
+} from "@/lib/phonePackDemo";
 
 export { warehouseShortLabel };
 
@@ -381,6 +390,7 @@ async function assertOrderLinesFitKind(
 }
 
 export async function markWarehouseOrderPrinted(orderId: string) {
+  if (isPhonePackDemo()) return;
   const { error } = await supabase.rpc(
     "mark_warehouse_order_printed" as never,
     { _order_id: orderId } as never,
@@ -489,6 +499,16 @@ export function useWarehouseOrders(filters: WarehouseOrderFilters = {}) {
   return useQuery({
     queryKey: ["warehouse-orders", filters, productSignature],
     queryFn: async () => {
+      if (isPhonePackDemo()) {
+        let list = demoOrders();
+        if (filters.status && filters.status !== "ALL") {
+          list = list.filter((o) => o.status === filters.status);
+        }
+        if (filters.warehouseId) {
+          list = list.filter((o) => o.warehouse_id === filters.warehouseId);
+        }
+        return list.map((row) => mapOrderWithFlags(row as unknown as Record<string, unknown>, sharedProducts));
+      }
       let q = applyWarehouseOrderFilters(
         supabase
           .from("orders")
@@ -534,6 +554,11 @@ export function useWarehouseOrder(orderId: string | null) {
     queryKey: ["warehouse-order", orderId, productSignature],
     enabled: !!orderId,
     queryFn: async () => {
+      if (isPhonePackDemo()) {
+        const row = demoOrder(orderId!);
+        if (!row) throw new Error("Không tìm thấy phiếu demo.");
+        return mapOrderWithFlags(row as unknown as Record<string, unknown>, sharedProducts);
+      }
       let { data, error } = await supabase
         .from("orders")
         .select(ORDER_SELECT)
@@ -949,6 +974,13 @@ export function useWarehouseOrderMutations() {
       qtyRequested?: number;
       quantity?: number;
     }) => {
+      if (isPhonePackDemo()) {
+        demoUpdateItemQty(
+          input.itemId,
+          Number(input.qtyRequested ?? input.quantity ?? 0),
+        );
+        return;
+      }
       const orderId = await getOrderIdForItem(input.itemId);
       await revertToPendingIfProcessing(orderId);
 
@@ -1073,6 +1105,10 @@ export function useWarehouseOrderMutations() {
       unit?: string | null;
       productId?: string | null;
     }) => {
+      if (isPhonePackDemo()) {
+        demoAddItem(input);
+        return;
+      }
       if (input.quantity <= 0) throw new Error("Số lượng phải > 0");
       const slug = normalizeOrderCodeText(input.productSlug || "");
       const name = String(input.productName || "").trim();
@@ -1293,6 +1329,10 @@ export function useWarehouseOrderMutations() {
         barcode?: string | null;
       }[];
     }) => {
+      if (isPhonePackDemo()) {
+        demoSavePacking(input.orderId, input.lines);
+        return;
+      }
       const { data: ord, error: loadErr } = await supabase
         .from("orders")
         .select("status")
@@ -1350,6 +1390,10 @@ export function useWarehouseOrderMutations() {
       }[];
       sourceWarehouseId: string;
     }) => {
+      if (isPhonePackDemo()) {
+        demoConfirmReceive(input.orderId, input.lines);
+        return;
+      }
       if (!input.sourceWarehouseId) {
         throw new Error("Thiếu kho xuất — không trừ tồn được.");
       }

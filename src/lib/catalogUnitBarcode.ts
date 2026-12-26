@@ -21,6 +21,7 @@ export interface CatalogProductRow {
   /** 1 unit_2 = unit_2_ratio × unit */
   unit_2_ratio?: number | null;
   parent_sku?: string | null;
+  extra_units?: { unit: string; barcode: string; ratio: number }[];
 }
 
 export interface SkuUnitOption {
@@ -106,6 +107,19 @@ export function expandProductUnitOptions(
       price: unit2Price,
       ratio,
       source: sourceOverride === "child" ? "child" : "unit_2",
+    });
+  }
+  for (const extra of p.extra_units || []) {
+    const unit = normUnit(extra.unit);
+    if (!unit) continue;
+    pushOption(out, seen, {
+      unit,
+      barcode: String(extra.barcode ?? "").trim(),
+      productId: p.id,
+      name: p.name,
+      price: basePrice,
+      ratio: Number(extra.ratio) > 0 ? Number(extra.ratio) : 1,
+      source: "unit_2",
     });
   }
   return out;

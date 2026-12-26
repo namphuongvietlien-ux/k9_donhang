@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { enrichWarehouseMeta } from "@/lib/warehouseMeta";
 import { useQuery } from "@tanstack/react-query";
+import { demoWarehouses, isPhonePackDemo } from "@/lib/phonePackDemo";
 
 export interface Warehouse {
   id: string;
@@ -36,6 +37,7 @@ export function useWarehouses() {
   } = useQuery({
     queryKey: ["warehouses-active"],
     queryFn: async () => {
+      if (isPhonePackDemo()) return demoWarehouses();
       const { data, error } = await supabase
         .from("warehouses" as never)
         .select("id, code, name, is_active, sort_order")

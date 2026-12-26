@@ -6,6 +6,7 @@
 import * as XLSX from "xlsx";
 import { format } from "date-fns";
 import { warehouseShortLabel } from "@/lib/warehouseMeta";
+import { orderBarcodeSvg, orderBarcodeValue } from "@/lib/orderBarcode";
 
 export interface PrintOrderLine {
   stt?: number | null;
@@ -85,6 +86,10 @@ export function getPdfWindowSharedCss(): string {
     ".toolbar{display:flex;gap:8px;justify-content:flex-end;margin-bottom:10px;flex-wrap:wrap;}" +
     ".btn-submit{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#1d4ed8;color:#fff;border:none;padding:8px 14px;font-size:13px;font-weight:700;border-radius:8px;cursor:pointer;}" +
     ".order-code{margin:0 0 4px;font-size:18px;font-weight:800;color:#0f172a;}" +
+    ".order-barcode{margin:6px 0 8px;}" +
+    ".order-barcode svg{display:block;max-width:100%;height:48px;}" +
+    ".order-barcode-value{margin-top:2px;font-family:ui-monospace,Consolas,monospace;font-size:13px;font-weight:700;letter-spacing:0.04em;}" +
+    ".order-barcode-hint{font-size:11px;color:#64748b;}" +
     ".created-time{margin:0 0 8px;font-size:13px;font-weight:700;color:#1d4ed8;line-height:1.4;}" +
     ".meta{line-height:1.5;margin:0 0 10px;color:#334155;font-size:13px;}" +
     "table{width:100%;border-collapse:collapse;} th,td{border:1px solid #9ca3af;padding:3px 5px;font-size:13px;vertical-align:middle;}" +
@@ -110,8 +115,16 @@ function buildOrderPdfHeaderHtml(detail: PrintOrderDetail): string {
   const kn = escapeHtml(detail.khoNhan || "—");
   const dx = String(detail.diaChiXuat || "").trim();
   const dn = String(detail.diaChiNhan || "").trim();
+  const barcodeValue = orderBarcodeValue(detail.soPhieu);
+  const barcodeSvg = orderBarcodeSvg(barcodeValue);
+  const barcodeBlock = barcodeSvg
+    ? `<div class="order-barcode">${barcodeSvg}` +
+      `<div class="order-barcode-value">${escapeHtml(barcodeValue)}</div>` +
+      `<div class="order-barcode-hint">Quét mã vạch đơn để mở đúng phiếu khi soạn / nhận hàng</div></div>`
+    : "";
   return (
     `<div class="order-code">Đơn hàng: ${so}</div>` +
+    barcodeBlock +
     `<div class="created-time">Ngày tạo: ${tgTao} &nbsp;|&nbsp; Cập nhật lần cuối: ${tgCap}</div>` +
     `<div class="meta"><b>Kho xuất:</b> ${kx}` +
     (dx ? `<br><span style="color:#64748b;">Địa chỉ xuất: ${escapeHtml(dx)}</span>` : "") +

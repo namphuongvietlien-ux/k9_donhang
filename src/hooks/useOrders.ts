@@ -13,6 +13,7 @@ import {
   type PackingMode,
 } from "@/lib/packingWindows";
 import { enrichWarehouseMeta, warehouseShortLabel } from "@/lib/warehouseMeta";
+import { demoOrders, isPhonePackDemo } from "@/lib/phonePackDemo";
 
 export interface PackingOrderItem {
   id: string;
@@ -72,6 +73,44 @@ async function fetchPackingOrders(params: {
   warehouseId?: string | null;
   sourceWarehouseId?: string | null;
 }) {
+  if (isPhonePackDemo()) {
+    return demoOrders().map((o) => ({
+      id: o.id,
+      order_code: o.order_code,
+      customer_name: o.customer_name,
+      status: o.status,
+      created_at: o.created_at,
+      warehouse_id: o.warehouse_id,
+      source_warehouse_id: o.source_warehouse_id,
+      packing_date: o.packing_date,
+      packing_shift: o.packing_shift,
+      duplicate_accepted: false,
+      warehouse: o.warehouse || undefined,
+      order_items: o.order_items.map((it) => ({
+        id: it.id,
+        product_name: it.product_name,
+        product_slug: it.product_slug,
+        quantity: it.quantity,
+        qty_requested: it.qty_requested,
+        qty_packed: it.qty_packed,
+        price: it.price,
+        unit: it.unit,
+        barcode: it.barcode,
+      })),
+      totalQty: o.totalRequested,
+      skuSignature: "",
+      createdAtMs: Date.parse(o.created_at),
+      inMain: true,
+      inSupp: false,
+      soPhieu: o.order_code || o.id,
+      orderCode: o.order_code,
+      warehouseId: o.warehouse_id,
+      khoNhan: warehouseShortLabel(o.warehouse) || o.warehouse_id,
+      duplicateAccepted: false,
+      isDuplicateSuspect: false,
+    })) as PackingOrder[];
+  }
+
   const packingDay = new Date(`${params.packingDateYYYYMMDD}T00:00:00`);
   const win = getPackingDayWindows(packingDay);
   const mode = normalizePackingMode(params.mode);
@@ -258,6 +297,31 @@ export function useWeekOrders(options: {
     queryKey: ["week-orders", options.weekStartYYYYMMDD, options.warehouseId],
     enabled: enabled && !!options.weekStartYYYYMMDD,
     queryFn: async () => {
+      if (isPhonePackDemo()) {
+        return demoOrders().map((o) => ({
+          id: o.id,
+          order_code: o.order_code,
+          customer_name: o.customer_name,
+          status: o.status,
+          created_at: o.created_at,
+          warehouse_id: o.warehouse_id,
+          packing_date: o.packing_date,
+          packing_shift: o.packing_shift,
+          duplicate_accepted: false,
+          warehouse: o.warehouse,
+          order_items: o.order_items,
+          totalQty: o.totalRequested,
+          skuSignature: "",
+          createdAtMs: Date.parse(o.created_at),
+          inMain: true,
+          inSupp: false,
+          soPhieu: o.order_code || o.id,
+          orderCode: o.order_code,
+          warehouseId: o.warehouse_id,
+          khoNhan: warehouseShortLabel(o.warehouse) || o.warehouse_id,
+          duplicateAccepted: false,
+        })) as PackingOrder[];
+      }
       const weekStart = new Date(`${options.weekStartYYYYMMDD}T00:00:00`);
       const weekEnd = new Date(weekStart);
       weekEnd.setDate(weekEnd.getDate() + 7);
