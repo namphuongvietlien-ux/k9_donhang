@@ -301,10 +301,11 @@ export default function BanKemDvPanel() {
       is_locked?: boolean;
       is_out_stock?: boolean;
       is_new?: boolean;
+      is_active?: boolean;
       category_group?: string | null;
     })[];
     return rows
-      .filter((p) => p.slug)
+      .filter((p) => p.slug && p.is_active !== false)
       .map((p) => ({
         id: p.id,
         name: p.name,

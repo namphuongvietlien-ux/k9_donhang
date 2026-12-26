@@ -25,7 +25,7 @@ import {
 } from "@/lib/warehouseMeta";
 
 export type CatalogStockImportMode = "catalogFast" | "stockQ7";
-export type CatalogStockLayout = "flat" | "misaSummary";
+export type CatalogStockLayout = "flat" | "misaSummary" | "productList";
 
 export interface CatalogExistingRef {
   id: string;
@@ -51,6 +51,8 @@ export interface CatalogStockLine {
   productSlug: string;
   errorNote: string;
   willCreate: boolean;
+  /** File Danh sách hàng hóa: Đang theo dõi / Ngừng theo dõi */
+  listStatus?: "active" | "stopped" | null;
 }
 
 export interface ParsedCatalogStockImport {
@@ -70,6 +72,7 @@ export interface ParsedCatalogStockImport {
   warehouseCounts: Record<string, number>;
   /** Thông tin để debug khi file đọc ra 0 dòng */
   diagnostics: CatalogStockDiagnostics;
+  productListStats?: { activeCount: number; stoppedCount: number };
 }
 
 export interface CatalogStockDiagnostics {
