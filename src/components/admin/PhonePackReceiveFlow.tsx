@@ -15,6 +15,7 @@ import { warehouseShortLabel } from "@/lib/warehouseMeta";
 import { WAREHOUSE_STATUS_LABELS } from "@/lib/warehouseOrders";
 import { saveProductUnitBarcode } from "@/lib/saveProductUnit";
 import { orderCodesMatch } from "@/lib/orderBarcode";
+import { phoneDisplayStt } from "@/lib/phoneLineStt";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -729,10 +730,21 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
 
       {active && (
         <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 space-y-3" data-testid="phone-qty-card">
-          <div>
-            <div className="font-semibold">{active.product_name}</div>
-            <div className="font-mono text-xs text-muted-foreground">
-              {active.product_slug} · {active.unit || "—"} · MV {active.barcode || "—"}
+          <div className="flex items-start gap-3">
+            <div
+              className="flex h-14 min-w-14 items-center justify-center rounded-lg bg-sky-700 px-2 text-2xl font-bold text-white tabular-nums"
+              data-testid="phone-scan-stt"
+            >
+              {phoneDisplayStt(mode, order.order_items, active.id) ?? "—"}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-sky-800">
+                {mode === "pack" ? "STT trên phiếu soạn" : "STT trên phiếu nhận"}
+              </div>
+              <div className="font-semibold">{active.product_name}</div>
+              <div className="font-mono text-xs text-muted-foreground">
+                {active.product_slug} · {active.unit || "—"} · MV {active.barcode || "—"}
+              </div>
             </div>
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
@@ -1046,28 +1058,43 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
       )}
 
       <div className="space-y-2">
-        <div className="text-sm font-medium">Dòng trên đơn</div>
+        <div className="text-sm font-medium">
+          {mode === "pack" ? "Dòng trên đơn · STT phiếu soạn" : "Dòng trên đơn · STT phiếu nhận mới"}
+        </div>
         {order.order_items.map((it) => {
           const overPack = packedQty(it, packed) > orderedQty(it);
           const overRecv = receivedQty(it, received) > packedQty(it, packed);
+          const stt = phoneDisplayStt(mode, order.order_items, it.id);
           return (
             <button
               key={it.id}
               type="button"
+              data-testid={`phone-line-${it.product_slug}`}
               className={cn(
                 "w-full rounded-lg border p-2 text-left text-sm",
                 (mode === "pack" ? overPack : overRecv) && "border-amber-400 bg-amber-50",
               )}
               onClick={() => openLine(it)}
             >
-              <div className="flex justify-between gap-2">
-                <span className="font-mono font-medium">{it.product_slug}</span>
+              <div className="flex items-start justify-between gap-2">
+                <span className="flex items-center gap-2 font-mono font-medium">
+                  <span
+                    className="inline-flex h-7 min-w-7 items-center justify-center rounded-md bg-slate-800 px-1.5 text-sm font-bold text-white tabular-nums"
+                    data-testid={`phone-line-stt-${it.product_slug}`}
+                  >
+                    {stt ?? "—"}
+                  </span>
+                  {it.product_slug}
+                </span>
                 <span className="tabular-nums text-muted-foreground">
                   đặt {orderedQty(it)} · soạn {packedQty(it, packed)}
                   {mode === "receive" ? ` · nhận ${receivedQty(it, received)}` : ""}
                 </span>
               </div>
-              <div className="text-xs text-muted-foreground">{it.product_name}</div>
+              <div className="text-xs text-muted-foreground">
+                {it.product_name}
+                {mode === "receive" && stt == null ? " · không có trên phiếu nhận" : ""}
+              </div>
             </button>
           );
         })}
