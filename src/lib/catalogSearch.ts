@@ -19,6 +19,7 @@ export type CatalogMatchFields = {
   slug?: string | null;
   barcode?: string | null;
   barcode_2?: string | null;
+  extra_barcodes?: Array<string | null | undefined> | null;
 };
 
 function foldSearchText(s: string): string {
@@ -43,7 +44,8 @@ function barcodeDigits(s: string | null | undefined): string {
 }
 
 function itemBarcodes(item: CatalogMatchFields): string[] {
-  return [barcodeDigits(item.barcode), barcodeDigits(item.barcode_2)].filter(
+  const extra = (item.extra_barcodes || []).map((code) => barcodeDigits(code));
+  return [barcodeDigits(item.barcode), barcodeDigits(item.barcode_2), ...extra].filter(
     Boolean,
   );
 }

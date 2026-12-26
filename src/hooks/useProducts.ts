@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery } from "@tanstack/react-query";
+import { demoProducts, isPhonePackDemo } from "@/lib/phonePackDemo";
 
 export interface Product {
   id: string;
@@ -42,7 +43,71 @@ export interface Product {
   sku_industry?: string | null;
   /** 2 ký tự chi tiết từ SKU 10 ký tự (HA/PA/TH…) */
   sku_detail?: string | null;
+  extra_barcodes?: { barcode: string; unit: string | null; ratio: number | null }[];
+  extra_units?: { unit: string; barcode: string; ratio: number }[];
   [key: string]: any;
+}
+
+async function attachExtraBarcodes(products: Product[]): Promise<Product[]> {
+  const { data, error } = await supabase
+    .from("product_barcodes" as never)
+    .select("product_slug, barcode, unit, ratio");
+  let rows = (data as {
+    product_slug: string;
+    barcode: string;
+    unit: string | null;
+    ratio: number | null;
+  }[] | null) || [];
+  if (error && /ratio|column/i.test(error.message || "")) {
+    const retry = await supabase
+      .from("product_barcodes" as never)
+      .select("product_slug, barcode, unit");
+    if (retry.error) return products;
+    rows = ((retry.data as { product_slug: string; barcode: string; unit: string | null }[]) || []).map(
+      (r) => ({ ...r, ratio: null }),
+    );
+  } else if (error) {
+    return products;
+  }
+  const bySlug = new Map<string, Product["extra_barcodes"]>();
+  for (const row of rows) {
+    const key = String(row.product_slug || "").trim().toUpperCase();
+    if (!key || !row.barcode) continue;
+    const list = bySlug.get(key) || [];
+    list.push({
+      barcode: row.barcode,
+      unit: row.unit,
+      ratio: row.ratio == null ? null : Number(row.ratio),
+    });
+    bySlug.set(key, list);
+  }
+  return products.map((p) => {
+    const extras = bySlug.get(String(p.slug || "").trim().toUpperCase()) || [];
+    return {
+      ...p,
+      extra_barcodes: extras,
+      extra_units: extras
+        .filter((e) => e.unit)
+        .map((e) => ({
+          unit: String(e.unit),
+          barcode: e.barcode,
+          ratio: Number(e.ratio) > 0 ? Number(e.ratio) : 1,
+        })),
+    };
+  });
+}
+
+function attachDemoExtras(products: Product[]): Product[] {
+  return products.map((p) => ({
+    ...p,
+    extra_units: (p.extra_barcodes || [])
+      .filter((e) => e.unit)
+      .map((e) => ({
+        unit: String(e.unit),
+        barcode: e.barcode,
+        ratio: Number(e.ratio) > 0 ? Number(e.ratio) : 1,
+      })),
+  }));
 }
 
 export function useProducts() {
@@ -54,6 +119,7 @@ export function useProducts() {
   } = useQuery({
     queryKey: ["shared-products-list", "sku-groups"],
     queryFn: async () => {
+      if (isPhonePackDemo()) return attachDemoExtras(demoProducts());
       let allData: any[] = [];
       let from = 0;
       const step = 1000;
@@ -136,7 +202,7 @@ export function useProducts() {
         }
       }
 
-      return allData as Product[];
+      return attachExtraBarcodes(allData as Product[]);
     },
     staleTime: 1000 * 60 * 5, // Cache 5 phút
     gcTime: 1000 * 60 * 10, // Giữ cache rác trong 10 phút

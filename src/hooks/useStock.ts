@@ -486,7 +486,17 @@ export function useStock(warehouseId?: string | null, enabled = true) {
     enabled: enabled && !!warehouseId,
     staleTime: 30_000,
     retry: 1,
-    queryFn: () => loadStockForWarehouse(warehouseId!, products as any),
+    queryFn: () => {
+      if (typeof window !== "undefined") {
+        const host = window.location.hostname;
+        const demo =
+          import.meta.env.DEV &&
+          (host === "localhost" || host === "127.0.0.1") &&
+          new URLSearchParams(window.location.search).get("phonePackDemo") === "1";
+        if (demo) return Promise.resolve([]);
+      }
+      return loadStockForWarehouse(warehouseId!, products as any);
+    },
   });
 
   const index = useMemo(() => indexStock(query.data ?? []), [query.data]);
@@ -576,6 +586,15 @@ export function usePackingSourceWarehouse() {
     queryKey: ["warehouse-q7"],
     staleTime: 5 * 60_000,
     queryFn: async () => {
+      if (
+        import.meta.env.DEV &&
+        typeof window !== "undefined" &&
+        (window.location.hostname === "localhost" ||
+          window.location.hostname === "127.0.0.1") &&
+        new URLSearchParams(window.location.search).get("phonePackDemo") === "1"
+      ) {
+        return { id: "demo-wh-q7", code: "Q7", name: "Kho Q7" };
+      }
       const { data, error } = await supabase
         .from("warehouses" as never)
         .select("id, code, name")

@@ -34,6 +34,8 @@ import TransferExcelImport from "@/components/admin/TransferExcelImport";
 import InternalTransferBoard from "@/components/admin/InternalTransferBoard";
 import InternalDispatchWorkspace from "@/components/admin/InternalDispatchWorkspace";
 import WarehouseOrderDetail from "@/components/admin/WarehouseOrderDetail";
+import PhonePackReceiveFlow from "@/components/admin/PhonePackReceiveFlow";
+import { isPhonePackDemo } from "@/lib/phonePackDemo";
 import DataImport from "@/components/admin/DataImport";
 import {
   useWarehouseOrders,
@@ -686,17 +688,24 @@ export default function WarehousePortal() {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-6">
+      <main className="max-w-6xl mx-auto px-3 py-4 sm:px-4 sm:py-6">
+        {isPhonePackDemo() ? (
+          <p className="mb-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            Đang dùng dữ liệu giả lập local. Không ghi đơn hay danh mục thật.
+          </p>
+        ) : null}
         {tab === "create" && (
           <div className="space-y-6">
-            <NewProductsStrip
-              onAdd={(item) => {
-                createFormRef.current?.addBySlugOrBarcode(
-                  item.maHang,
-                  item.maVach,
-                );
-              }}
-            />
+            <div className="hidden md:block">
+              <NewProductsStrip
+                onAdd={(item) => {
+                  createFormRef.current?.addBySlugOrBarcode(
+                    item.maHang,
+                    item.maVach,
+                  );
+                }}
+              />
+            </div>
             <CreateWarehouseOrderForm ref={createFormRef} />
 
             <Tabs defaultValue="transfer">
@@ -747,24 +756,34 @@ export default function WarehousePortal() {
         {tab === "manage" && <ManageOrdersPanel />}
 
         {tab === "receive" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Xác nhận nhận hàng</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <ReceiveOrdersPanel />
-            </CardContent>
-          </Card>
+          <>
+            <div className="md:hidden">
+              <PhonePackReceiveFlow mode="receive" />
+            </div>
+            <Card className="hidden md:block">
+              <CardHeader>
+                <CardTitle>Xác nhận nhận hàng</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <ReceiveOrdersPanel />
+              </CardContent>
+            </Card>
+          </>
         )}
 
         {tab === "packing" && (
-          <div className="space-y-6">
-            <DuplicateAlertBanner />
-            <PackingWeekCalendar
-              onSelectOrder={(id) => setPackDetailId(id)}
-            />
-            <PackingSummaryBoard />
-          </div>
+          <>
+            <div className="md:hidden">
+              <PhonePackReceiveFlow mode="pack" />
+            </div>
+            <div className="hidden space-y-6 md:block">
+              <DuplicateAlertBanner />
+              <PackingWeekCalendar
+                onSelectOrder={(id) => setPackDetailId(id)}
+              />
+              <PackingSummaryBoard />
+            </div>
+          </>
         )}
 
         {tab === "internal-dispatch" && <InternalDispatchWorkspace />}
