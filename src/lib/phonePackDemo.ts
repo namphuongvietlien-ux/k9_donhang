@@ -40,6 +40,33 @@ const WH_Q8: Warehouse = {
   short_name: "Q8",
 };
 
+const WH_Q1: Warehouse = {
+  id: "demo-wh-q1",
+  code: "Q1",
+  name: "Kho Q1",
+  is_active: true,
+  sort_order: 3,
+  short_name: "Q1",
+};
+
+const WH_Q5: Warehouse = {
+  id: "demo-wh-q5",
+  code: "Q5",
+  name: "Kho Q5",
+  is_active: true,
+  sort_order: 4,
+  short_name: "Q5",
+};
+
+const WH_PH: Warehouse = {
+  id: "demo-wh-ph",
+  code: "PH",
+  name: "Kho PH",
+  is_active: true,
+  sort_order: 5,
+  short_name: "PH",
+};
+
 function item(
   partial: Partial<WarehouseOrderItem> & {
     id: string;
@@ -73,7 +100,7 @@ function order(partial: Omit<WarehouseOrder, "totalRequested" | "totalPacked" | 
 function seed(): DemoState {
   const now = new Date().toISOString();
   return {
-    warehouses: [WH_Q7, WH_Q8],
+    warehouses: [WH_Q7, WH_Q8, WH_Q1, WH_Q5, WH_PH],
     products: [
       {
         id: "demo-p-sp001",
@@ -198,6 +225,105 @@ function seed(): DemoState {
             quantity: 3,
             qty_requested: 3,
             qty_packed: 3,
+          }),
+        ],
+      }),
+      order({
+        id: "demo-order-q1",
+        order_code: "DH-DEMO-Q1",
+        is_locked: false,
+        locked_at: null,
+        stt_locked_at: null,
+        printed_at: null,
+        order_kind: "DH",
+        customer_name: "Chi nhánh Q1",
+        status: "pending",
+        created_at: now,
+        notes: null,
+        warehouse_id: WH_Q1.id,
+        source_warehouse_id: WH_Q7.id,
+        packing_date: now.slice(0, 10),
+        packing_shift: null,
+        total_amount: 0,
+        source_warehouse: { id: WH_Q7.id, code: "Q7", name: "Kho Q7", short_name: "Q7" },
+        warehouse: { id: WH_Q1.id, code: "Q1", name: "Kho Q1", short_name: "Q1" },
+        order_items: [
+          item({
+            id: "demo-item-q1",
+            stt: 1,
+            product_name: "Thức ăn demo SP001",
+            product_slug: "SP001",
+            barcode: "8931110000011",
+            unit: "Gói",
+            quantity: 2,
+            qty_requested: 2,
+            qty_packed: null,
+          }),
+        ],
+      }),
+      order({
+        id: "demo-order-q5",
+        order_code: "DH-DEMO-Q5",
+        is_locked: false,
+        locked_at: null,
+        stt_locked_at: null,
+        printed_at: null,
+        order_kind: "DH",
+        customer_name: "Chi nhánh Q5",
+        status: "pending",
+        created_at: now,
+        notes: null,
+        warehouse_id: WH_Q5.id,
+        source_warehouse_id: WH_Q7.id,
+        packing_date: now.slice(0, 10),
+        packing_shift: null,
+        total_amount: 0,
+        source_warehouse: { id: WH_Q7.id, code: "Q7", name: "Kho Q7", short_name: "Q7" },
+        warehouse: { id: WH_Q5.id, code: "Q5", name: "Kho Q5", short_name: "Q5" },
+        order_items: [
+          item({
+            id: "demo-item-q5",
+            stt: 1,
+            product_name: "Thuốc demo SP002",
+            product_slug: "SP002",
+            barcode: "8932220000022",
+            unit: "Hộp",
+            quantity: 1,
+            qty_requested: 1,
+            qty_packed: null,
+          }),
+        ],
+      }),
+      order({
+        id: "demo-order-ph",
+        order_code: "DH-DEMO-PH",
+        is_locked: false,
+        locked_at: null,
+        stt_locked_at: null,
+        printed_at: null,
+        order_kind: "DH",
+        customer_name: "Chi nhánh PH",
+        status: "pending",
+        created_at: now,
+        notes: null,
+        warehouse_id: WH_PH.id,
+        source_warehouse_id: WH_Q7.id,
+        packing_date: now.slice(0, 10),
+        packing_shift: null,
+        total_amount: 0,
+        source_warehouse: { id: WH_Q7.id, code: "Q7", name: "Kho Q7", short_name: "Q7" },
+        warehouse: { id: WH_PH.id, code: "PH", name: "Kho PH", short_name: "PH" },
+        order_items: [
+          item({
+            id: "demo-item-ph",
+            stt: 1,
+            product_name: "Thức ăn demo SP001",
+            product_slug: "SP001",
+            barcode: "8931110000011",
+            unit: "Gói",
+            quantity: 4,
+            qty_requested: 4,
+            qty_packed: null,
           }),
         ],
       }),

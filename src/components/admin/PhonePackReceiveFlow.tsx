@@ -41,6 +41,39 @@ type CatalogRow = Product & {
   extra_barcodes?: { barcode: string; unit: string | null; ratio: number | null }[];
 };
 
+function orderStoreLabel(order: {
+  warehouse?: {
+    code?: string | null;
+    short_name?: string | null;
+    print_name?: string | null;
+    name?: string | null;
+  } | null;
+}) {
+  const label = warehouseShortLabel(order.warehouse);
+  return label && label !== "—" ? label : "";
+}
+
+function OrderCodeWithStore({
+  orderCode,
+  storeLabel,
+  testId,
+}: {
+  orderCode: string | null | undefined;
+  storeLabel: string;
+  testId?: string;
+}) {
+  return (
+    <span className="inline-flex min-w-0 items-baseline gap-2" data-testid={testId}>
+      <span className="truncate font-mono font-semibold">{orderCode}</span>
+      {storeLabel ? (
+        <span className="shrink-0 rounded-md bg-sky-100 px-1.5 py-0.5 text-sm font-bold text-sky-800">
+          {storeLabel}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function orderedQty(it: WarehouseOrderItem) {
   return Number(it.qty_requested ?? it.quantity) || 0;
 }
@@ -330,7 +363,11 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
     setOffOrder(null);
     setOrderScan("");
     setScan("");
-    toast({ title: `Đã mở ${hit.order_code}` });
+    toast({
+      title: `Đã mở ${hit.order_code}${
+        orderStoreLabel(hit) ? ` ${orderStoreLabel(hit)}` : ""
+      }`,
+    });
     return true;
   };
 
@@ -780,7 +817,11 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
                 onClick={() => setOrderId(o.id)}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono font-semibold">{o.order_code}</span>
+                  <OrderCodeWithStore
+                    orderCode={o.order_code}
+                    storeLabel={orderStoreLabel(o)}
+                    testId={`phone-order-label-${o.order_code}`}
+                  />
                   <Badge variant="secondary">
                     {WAREHOUSE_STATUS_LABELS[o.status] || o.status}
                   </Badge>
@@ -861,7 +902,11 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
           <ArrowLeft className="h-5 w-5" />
         </Button>
         <div className="min-w-0">
-          <div className="font-mono font-semibold">{order.order_code}</div>
+          <OrderCodeWithStore
+            orderCode={order.order_code}
+            storeLabel={orderStoreLabel(order)}
+            testId="phone-open-order-label"
+          />
           <div className="text-xs text-muted-foreground">
             {mode === "pack" ? "Soạn hàng" : "Nhận hàng"} · quét mã rồi OK
           </div>
