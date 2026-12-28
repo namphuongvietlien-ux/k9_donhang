@@ -27,11 +27,11 @@ const TEMPLATES: Record<
     ],
   },
   catalogFast: {
-    filename: "mau-nhap-khau-danh-muc.csv",
-    headers: ["Mã hàng", "Mã vạch", "Tên hàng", "ĐVT", "Parent_SKU"],
+    filename: "mau-danh-sach-hang-hoa.csv",
+    headers: ["Mã hàng hóa", "TEN HANG HOA", "Đơn vị tính", "Trạng thái", "Mã vạch", "Giá bán"],
     sampleRows: [
-      ["TAM1014", "8936000000001", "Tăm nhựa Vinon hộp 100", "Hộp", ""],
-      ["TAM1014-L", "", "Tăm nhựa Vinon lẻ", "Cái", "TAM1014"],
+      ["TAM1014", "Tăm nhựa Vinon hộp 100", "Hộp", "Đang theo dõi", "8936000000001", "15000"],
+      ["TAM1014-L", "Tăm nhựa Vinon lẻ", "Cái", "Ngừng theo dõi", "", "2000"],
     ],
   },
   orderDhDc: {
@@ -103,7 +103,7 @@ export function getTemplateLabel(kind: TemplateKind): string {
     case "stockFlat":
       return "Mẫu file tồn kho (1 kho)";
     case "catalogFast":
-      return "Mẫu file nhập khẩu danh mục";
+      return "Mẫu danh sách hàng hóa";
     case "orderDhDc":
       return "Mẫu phiếu DH/DC";
     case "transferDc":

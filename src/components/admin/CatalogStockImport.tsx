@@ -31,6 +31,14 @@ import {
   type CatalogStockImportMode,
   type ParsedCatalogStockImport,
 } from "@/lib/catalogStockImport";
+import {
+  defaultOrphanDecisions,
+  findCatalogOrphans,
+  findProductListHeader,
+  parseProductListMatrix,
+  type CatalogOrphan,
+  type OrphanDecision,
+} from "@/lib/productListImport";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -74,7 +82,10 @@ interface CatalogStockImportProps {
   variant?: "full" | "daily";
 }
 
-async function fileToMatrix(file: File): Promise<unknown[][]> {
+async function fileToMatrix(
+  file: File,
+  preferProductList = false,
+): Promise<unknown[][]> {
   const name = file.name.toLowerCase();
   if (name.endsWith(".csv")) {
     const text = await file.text();
@@ -87,6 +98,9 @@ async function fileToMatrix(file: File): Promise<unknown[][]> {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: "array" });
   const sheetName =
+    (preferProductList
+      ? wb.SheetNames.find((n) => /danh\s*s[aá]ch\s*h[aà]ng/i.test(n))
+      : null) ||
     wb.SheetNames.find((n) => /t[oôồ]n\s*kho|ton\s*kho/i.test(n)) ||
     wb.SheetNames[0];
   if (!sheetName) throw new Error("File Excel không có sheet.");
@@ -125,6 +139,7 @@ export default function CatalogStockImport({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [newProductSelection, setNewProductSelection] = useState<Record<string, boolean>>({});
   const [newProductReviewDone, setNewProductReviewDone] = useState(false);
+  const [orphanDecisions, setOrphanDecisions] = useState<Record<string, OrphanDecision>>({});
 
   useEffect(() => {
     if (!warehouses.length || warehouseId) return;
@@ -143,7 +158,7 @@ export default function CatalogStockImport({
       setNewProductSelection({});
       try {
         if (!catalog) throw new Error("Đang tải danh mục, thử lại sau vài giây.");
-        const matrix = await fileToMatrix(file);
+        const matrix = await fileToMatrix(file, mode === "catalogFast");
         const existingBySlug = new Map(
           [...catalog.bySlug.entries()].map(([k, v]) => [
             k,
@@ -156,14 +171,22 @@ export default function CatalogStockImport({
             { id: v.id, name: v.name, unit: v.unit, slug: v.slug || k },
           ]),
         );
-        const result = parseCatalogStockMatrix(matrix, {
-          mode,
-          existingBySlug,
-          existingByBarcode,
-          allowedWarehouseCodes:
-            isStoreScoped && warehouseCode ? [warehouseCode] : null,
-        });
+        const productList = mode === "catalogFast" && !!findProductListHeader(matrix);
+        const result = productList
+          ? parseProductListMatrix(matrix, existingBySlug)
+          : parseCatalogStockMatrix(matrix, {
+              mode,
+              existingBySlug,
+              existingByBarcode,
+              allowedWarehouseCodes:
+                isStoreScoped && warehouseCode ? [warehouseCode] : null,
+            });
         setParsed(result);
+        setOrphanDecisions(
+          productList
+            ? defaultOrphanDecisions(findCatalogOrphans(catalog.products, result.lines))
+            : {},
+        );
         setStep(2);
       } catch (e) {
         setParseError(e instanceof Error ? e.message : "Không đọc được file.");
@@ -185,6 +208,7 @@ export default function CatalogStockImport({
     setParsed(null);
     setFileName("");
     setParseError(null);
+    setOrphanDecisions({});
     setStep(1);
   };
 
@@ -198,11 +222,27 @@ export default function CatalogStockImport({
     return parsed.lines.filter((line) => line.willCreate);
   }, [parsed]);
 
+  const orphans = useMemo<CatalogOrphan[]>(() => {
+    if (!parsed || parsed.layout !== "productList" || !catalog) return [];
+    return findCatalogOrphans(catalog.products, parsed.lines).sort((a, b) => {
+      const aUnmatched = a.matchKind ? 1 : 0;
+      const bUnmatched = b.matchKind ? 1 : 0;
+      if (aUnmatched !== bUnmatched) return aUnmatched - bUnmatched;
+      return a.slug.localeCompare(b.slug, "vi");
+    });
+  }, [parsed, catalog]);
+
+  const orphanHideCount = orphans.filter((orphan) => orphanDecisions[orphan.id] === "hide").length;
+  const orphanKeepCount = orphans.filter((orphan) => orphanDecisions[orphan.id] === "keep").length;
+
+  const orphansReady = orphans.every((orphan) => !!orphanDecisions[orphan.id]);
+
   const canConfirm =
     !!parsed &&
     parsed.validCount > 0 &&
     !commit.isPending &&
-    (!newProducts.length || newProductReviewDone);
+    (!newProducts.length || newProductReviewDone) &&
+    orphansReady;
 
   const getNewProductKey = (line: { productSlug?: string | null; maHang?: string | null }) =>
     normalizeOrderCodeText(line.productSlug || line.maHang || "");
@@ -216,16 +256,24 @@ export default function CatalogStockImport({
           return [key, !!newProductSelection[key]];
         }),
       );
-      const res = await commit.mutateAsync({ parsed, warehouseId, newProductSelection: selection });
+      const res = await commit.mutateAsync({
+        parsed,
+        warehouseId,
+        newProductSelection: selection,
+        orphanDecisions,
+      });
       const msg =
         res.mode === "catalogFast"
-          ? `Đã nhập khẩu danh mục: tạo ${res.productsCreated} mã, cập nhật ${res.productsUpdated} mã (như GAS catalogFast → Data_Excel).`
+          ? parsed.layout === "productList"
+            ? `Đã cập nhật danh sách hàng hóa: tạo ${res.productsCreated} mã, cập nhật ${res.productsUpdated} mã theo trạng thái file.`
+            : `Đã nhập khẩu danh mục: tạo ${res.productsCreated} mã, cập nhật ${res.productsUpdated} mã (như GAS catalogFast → Data_Excel).`
           : parsed.layout === "misaSummary"
             ? `Đã cập nhật tồn hàng ngày: ${res.stockUpserted} dòng theo cột Cửa hàng (Cuối kỳ).`
             : `Đã import tồn: ${res.stockUpserted} dòng stock_on_hand theo mã+ĐVT (như GAS MH:|DV:), tạo thêm ${res.productsCreated} mã hàng.`;
       toast({ title: "Import thành công", description: msg });
       setParsed(null);
       setFileName("");
+      setOrphanDecisions({});
       setStep(1);
       onSuccess?.();
     } catch (e) {
@@ -302,7 +350,7 @@ export default function CatalogStockImport({
           <FileSpreadsheet className="w-5 h-5 text-primary" />
           {daily
             ? "Cập nhật tồn hàng ngày"
-            : "Import danh mục & tồn kho (GAS)"}
+            : "Import danh mục & tồn kho"}
         </CardTitle>
         <p className="text-sm text-muted-foreground font-normal">
           {daily ? (
@@ -314,11 +362,10 @@ export default function CatalogStockImport({
             </>
           ) : (
             <>
-              Port từ <code className="text-xs">nhapKhauCapNhatThongTin</code>:{" "}
-              <strong>catalogFast</strong> →{" "}
-              <code className="text-xs">products</code>,{" "}
-              <strong>stockQ7</strong> →{" "}
-              <code className="text-xs">stock_on_hand</code>.
+              File tồn kho ghi <code className="text-xs">stock_on_hand</code>.
+              File nhập khẩu nhận <strong>Danh sách hàng hóa</strong> từ MISA:
+              cập nhật mã Đang theo dõi và Ngừng theo dõi. Mã cũ không khớp sẽ
+              được hỏi trước khi ẩn.
             </>
           )}
         </p>
@@ -332,7 +379,7 @@ export default function CatalogStockImport({
             </TabsTrigger>
             <TabsTrigger value="catalogFast" className="gap-1.5">
               <Package className="w-3.5 h-3.5" />
-              File nhập khẩu
+              Danh sách hàng hóa
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -448,7 +495,7 @@ export default function CatalogStockImport({
                 ? "Đang đọc file…"
                 : mode === "stockQ7"
                   ? "Kéo thả TỔNG HỢP TỒN KHO (.xlsx) hoặc file tồn kho 1 kho (.csv/.xlsx)"
-                  : "Kéo thả file nhập khẩu danh mục"}
+                  : "Kéo thả file Danh sách hàng hóa"}
             </p>
             <p className="text-sm text-muted-foreground mt-1">
               {mode === "stockQ7" ? (
@@ -459,7 +506,7 @@ export default function CatalogStockImport({
                   theo tiêu đề cột)
                 </>
               ) : (
-                "Cột: Mã hàng, Mã vạch, Tên hàng, ĐVT, Parent_SKU (như Data_Excel)"
+                "Cột: Mã hàng hóa, Tên hàng, ĐVT, Trạng thái, Mã vạch. Vẫn đọc được file nhập khẩu danh mục cũ."
               )}
             </p>
             {fileName && (
@@ -485,6 +532,21 @@ export default function CatalogStockImport({
               <Badge variant="secondary">{parsed.validCount} hợp lệ</Badge>
               {existingProducts.length > 0 && (
                 <Badge variant="outline">{existingProducts.length} mã đã có</Badge>
+              )}
+              {parsed.productListStats && (
+                <>
+                  <Badge className="bg-emerald-100 text-emerald-900 hover:bg-emerald-100">
+                    {parsed.productListStats.activeCount} đang theo dõi
+                  </Badge>
+                  <Badge className="bg-slate-200 text-slate-800 hover:bg-slate-200">
+                    {parsed.productListStats.stoppedCount} ngừng theo dõi
+                  </Badge>
+                </>
+              )}
+              {orphans.length > 0 && (
+                <Badge className="bg-amber-100 text-amber-900 hover:bg-amber-100">
+                  {orphans.length} mã cũ không có trong file
+                </Badge>
               )}
               {newProducts.length > 0 && (
                 <Badge className="bg-sky-100 text-sky-900 hover:bg-sky-100">
@@ -655,6 +717,7 @@ export default function CatalogStockImport({
                     <TableHead>Mã vạch</TableHead>
                     <TableHead>Tên</TableHead>
                     <TableHead>ĐVT</TableHead>
+                    {parsed.layout === "productList" && <TableHead>Trạng thái</TableHead>}
                     <TableHead>Nhóm</TableHead>
                     {mode === "stockQ7" && (
                       <TableHead className="text-right">Cuối kỳ</TableHead>
@@ -689,6 +752,15 @@ export default function CatalogStockImport({
                         {l.tenHang}
                       </TableCell>
                       <TableCell>{l.dvt || "—"}</TableCell>
+                      {parsed.layout === "productList" && (
+                        <TableCell className="text-xs whitespace-nowrap">
+                          {l.listStatus === "stopped"
+                            ? "Ngừng theo dõi"
+                            : l.listStatus === "active"
+                              ? "Đang theo dõi"
+                              : "—"}
+                        </TableCell>
+                      )}
                       <TableCell className="text-xs whitespace-nowrap">
                         {(() => {
                           const c = classifySkuByConvention(l.productSlug || l.maHang);
@@ -734,12 +806,108 @@ export default function CatalogStockImport({
               </Table>
             </div>
 
+            {parsed.layout === "productList" && orphans.length > 0 && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-3" data-testid="catalog-orphan-review">
+                <div>
+                  <p className="text-sm font-semibold">Mã cũ đang theo dõi không có trong file</p>
+                  <p className="text-xs text-muted-foreground">
+                    Khớp được tên hoặc mã vạch thì mặc định ẩn mã cũ. Mã không khớp phải chọn Ẩn hoặc Giữ nguyên trước khi xác nhận.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setOrphanDecisions((prev) => {
+                        const next = { ...prev };
+                        for (const orphan of orphans) next[orphan.id] = "hide";
+                        return next;
+                      })
+                    }
+                  >
+                    Ẩn tất cả
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setOrphanDecisions((prev) => {
+                        const next = { ...prev };
+                        for (const orphan of orphans) next[orphan.id] = "keep";
+                        return next;
+                      })
+                    }
+                  >
+                    Giữ nguyên tất cả
+                  </Button>
+                </div>
+                <div className="max-h-80 overflow-auto rounded-md border bg-background">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Mã cũ</TableHead>
+                        <TableHead>Tên</TableHead>
+                        <TableHead>Khớp với</TableHead>
+                        <TableHead>Xử lý</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {orphans.map((orphan) => (
+                        <TableRow key={orphan.id}>
+                          <TableCell className="font-mono text-xs">{orphan.slug}</TableCell>
+                          <TableCell className="text-xs">{orphan.name}</TableCell>
+                          <TableCell className="text-xs">
+                            {orphan.matchCode
+                              ? `${orphan.matchKind === "barcode" ? "Mã vạch" : "Tên"} → ${orphan.matchCode}`
+                              : "Không khớp"}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={orphanDecisions[orphan.id] === "hide" ? "default" : "outline"}
+                                onClick={() =>
+                                  setOrphanDecisions((prev) => ({ ...prev, [orphan.id]: "hide" }))
+                                }
+                              >
+                                Ẩn
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={orphanDecisions[orphan.id] === "keep" ? "default" : "outline"}
+                                onClick={() =>
+                                  setOrphanDecisions((prev) => ({ ...prev, [orphan.id]: "keep" }))
+                                }
+                              >
+                                Giữ nguyên
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+                {!orphansReady && (
+                  <p className="text-xs text-amber-900">
+                    Còn {orphans.filter((orphan) => !orphanDecisions[orphan.id]).length} mã chưa chọn cách xử lý.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2">
               <Button
                 variant="outline"
                 onClick={() => {
                   setParsed(null);
                   setFileName("");
+                  setOrphanDecisions({});
                   setStep(1);
                 }}
               >
@@ -747,7 +915,7 @@ export default function CatalogStockImport({
               </Button>
               <Button
                 onClick={() => setStep(3)}
-                disabled={parsed.validCount === 0}
+                disabled={parsed.validCount === 0 || !orphansReady}
               >
                 Tiếp tục xác nhận
                 <ArrowRight className="w-4 h-4 ml-2" />
@@ -762,6 +930,16 @@ export default function CatalogStockImport({
               <AlertTitle>Xác nhận import</AlertTitle>
               <AlertDescription>
                 {mode === "catalogFast" ? (
+                  parsed.layout === "productList" ? (
+                    <>
+                      Cập nhật <strong>{parsed.validCount}</strong> mã từ Danh sách hàng hóa.
+                      Đang theo dõi → hiện lại trên app. Ngừng theo dõi → ẩn
+                      (<code>is_active = false</code>). Mã cũ không có trong file
+                      chỉ bị ẩn khi bạn chọn Ẩn.
+                      Hiện chọn ẩn <strong>{orphanHideCount}</strong> mã, giữ nguyên{" "}
+                      <strong>{orphanKeepCount}</strong> mã.
+                    </>
+                  ) : (
                   <>
                     UPSERT <strong>{parsed.validCount}</strong> dòng vào{" "}
                     <code>products</code>: tạo{" "}
@@ -770,6 +948,7 @@ export default function CatalogStockImport({
                     vạch cho mã đã có (ô mã vạch trống → giữ MV cũ). File thiếu
                     cột Mã vạch sẽ hiện &quot;thiếu&quot; ở preview.
                   </>
+                  )
                 ) : misa ? (
                   <>
                     Ghi <strong>{parsed.validCount}</strong> dòng <em>Cuối kỳ</em>{" "}

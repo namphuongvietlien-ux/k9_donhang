@@ -51,6 +51,7 @@ export type CatalogProductRowLite = {
   is_locked?: boolean;
   is_out_stock?: boolean;
   category_group?: string | null;
+  is_active?: boolean;
 };
 
 type BySlugEntry = {
@@ -69,18 +70,17 @@ type BySlugEntry = {
   category_group?: string | null;
 };
 
-async function fetchAllActiveProducts(): Promise<CatalogProductRowLite[]> {
+async function fetchAllProducts(): Promise<CatalogProductRowLite[]> {
   const all: CatalogProductRowLite[] = [];
   const selectFull =
-    "id, name, slug, unit, barcode, unit_2, barcode_2, price, parent_sku, is_new, is_locked, is_out_stock, category_group";
-  const selectFallback = "id, name, slug, unit, barcode, price";
+    "id, name, slug, unit, barcode, unit_2, barcode_2, price, parent_sku, is_new, is_locked, is_out_stock, category_group, is_active";
+  const selectFallback = "id, name, slug, unit, barcode, price, is_active";
 
   for (let from = 0; ; from += PAGE) {
     const to = from + PAGE - 1;
     const full = await supabase
       .from("products")
       .select(selectFull)
-      .eq("is_active", true)
       // Khóa phụ duy nhất — tránh lệch trang khi slug rỗng/trùng
       .order("slug", { ascending: true })
       .order("id", { ascending: true })
@@ -88,14 +88,13 @@ async function fetchAllActiveProducts(): Promise<CatalogProductRowLite[]> {
 
     if (
       full.error &&
-      /unit_2|barcode_2|is_new|is_locked|parent_sku|is_out_stock|category_group/i.test(
+      /unit_2|barcode_2|is_new|is_locked|parent_sku|is_out_stock|category_group|is_active/i.test(
         full.error.message || "",
       )
     ) {
       const fallback = await supabase
         .from("products")
         .select(selectFallback)
-        .eq("is_active", true)
         .order("slug", { ascending: true })
         .order("id", { ascending: true })
         .range(from, to);
@@ -128,7 +127,7 @@ export function useCatalogForImport() {
   return useQuery({
     queryKey: ["catalog-for-stock-import"],
     queryFn: async () => {
-      const data = await fetchAllActiveProducts();
+      const data = await fetchAllProducts();
 
       const bySlug = new Map<string, BySlugEntry>();
       const byBarcode = new Map<string, BySlugEntry>();
@@ -222,7 +221,10 @@ export function mergeConversionLines(lines: CatalogStockLine[]): MergedCatalogLi
 /** Upsert products in batches — tránh await từng dòng (chậm) */
 async function ensureProducts(
   parsed: ParsedCatalogStockImport,
-  options?: { newProductSelection?: Record<string, boolean> },
+  options?: {
+    newProductSelection?: Record<string, boolean>;
+    orphanDecisions?: Record<string, "hide" | "keep">;
+  },
 ): Promise<{ created: number; updated: number; slugToId: Map<string, string> }> {
   const slugToId = new Map<string, string>();
   let created = 0;
@@ -275,6 +277,7 @@ async function ensureProducts(
     unit2Ratio?: number | null;
     /** Nhóm hàng suy từ quy ước mã SKU — điền khi DB còn trống */
     categoryGroup?: string | null;
+    isActive?: boolean | null;
   }[] = [];
   const toCreateMap = new Map<
     string,
@@ -291,6 +294,7 @@ async function ensureProducts(
       price2?: number | null;
       unit2Ratio?: number | null;
       categoryGroup?: string | null;
+      isActive?: boolean | null;
     }
   >();
 
@@ -317,6 +321,8 @@ async function ensureProducts(
           price2: line.price2 ?? null,
           unit2Ratio: line.unit2Ratio ?? null,
           categoryGroup: fillCategory,
+          isActive:
+            line.listStatus === "stopped" ? false : line.listStatus === "active" ? true : null,
         });
       } else if (parsed.mode === "stockQ7") {
         if (parsed.layout === "misaSummary") continue;
@@ -353,6 +359,7 @@ async function ensureProducts(
         price2: line.price2 ?? null,
         unit2Ratio: line.unit2Ratio ?? null,
         categoryGroup,
+        isActive: line.listStatus === "stopped" ? false : true,
       });
     }
   }
@@ -373,6 +380,7 @@ async function ensureProducts(
         if (u.price2 != null) patch.price_2 = u.price2;
         if (u.unit2Ratio != null) patch.unit_2_ratio = u.unit2Ratio;
         if (u.categoryGroup) patch.category_group = u.categoryGroup;
+        if (u.isActive != null) patch.is_active = u.isActive;
 
         if (u.barcode) {
           const { data: prod } = await supabase
@@ -434,7 +442,7 @@ async function ensureProducts(
       name: c.name,
       slug: c.slug,
       price: c.price ?? 0,
-      is_active: true,
+      is_active: c.isActive !== false,
       unit: c.unit,
       barcode: c.barcode,
       is_new: c.isNew,
@@ -474,7 +482,7 @@ async function ensureProducts(
             name: c.name,
             slug,
             price: c.price ?? 0,
-            is_active: true,
+            is_active: c.isActive !== false,
             unit: c.unit,
             barcode: c.barcode,
             stock_quantity: 0,
@@ -515,6 +523,19 @@ async function ensureProducts(
         created++;
       }
     }
+  }
+
+  const hideIds = Object.entries(options?.orphanDecisions || {})
+    .filter(([, decision]) => decision === "hide")
+    .map(([id]) => id);
+  for (let i = 0; i < hideIds.length; i += 100) {
+    const slice = hideIds.slice(i, i + 100);
+    const { error } = await supabase
+      .from("products")
+      .update({ is_active: false } as never)
+      .in("id", slice);
+    if (error) throw new Error(`Không ẩn được mã cũ: ${error.message}`);
+    updated += slice.length;
   }
 
   return { created, updated, slugToId };
@@ -670,6 +691,7 @@ export function useCommitCatalogStockImport() {
       parsed: ParsedCatalogStockImport;
       warehouseId: string;
       newProductSelection?: Record<string, boolean>;
+      orphanDecisions?: Record<string, "hide" | "keep">;
     }): Promise<CatalogStockImportResult> => {
       const { parsed, warehouseId } = input;
       if (!parsed.validCount) {
@@ -678,6 +700,7 @@ export function useCommitCatalogStockImport() {
 
       const { created, updated, slugToId } = await ensureProducts(parsed, {
         newProductSelection: input.newProductSelection,
+        orphanDecisions: input.orphanDecisions,
       });
 
       let stockUpserted = 0;

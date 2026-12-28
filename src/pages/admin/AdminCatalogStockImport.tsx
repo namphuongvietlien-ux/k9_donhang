@@ -10,9 +10,9 @@ const AdminCatalogStockImport = () => {
         <div>
           <h1 className="text-3xl font-bold">Import danh mục &amp; tồn kho</h1>
           <p className="text-muted-foreground mt-1">
-            Thay Google Sheets: mỗi ngày kéo file{" "}
-            <strong>TỔNG HỢP TỒN KHO</strong> (MISA) — cột Cuối kỳ theo từng
-            Cửa hàng. Có thể nhập khẩu danh mục riêng.
+            Mỗi ngày kéo file <strong>TỔNG HỢP TỒN KHO</strong> (MISA). Danh mục
+            cập nhật bằng file <strong>Danh sách hàng hóa</strong>: trạng thái
+            Đang theo dõi / Ngừng theo dõi, và hỏi cách xử lý mã cũ không khớp.
           </p>
         </div>
         <CatalogStockImport />
