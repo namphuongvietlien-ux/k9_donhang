@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Camera, Loader2, Plus, ScanLine } from "lucide-react";
+import { ArrowLeft, Camera, Loader2, Minus, Plus, ScanLine } from "lucide-react";
 import BarcodeScanner from "@/components/admin/BarcodeScanner";
 import {
   useWarehouseOrder,
@@ -15,6 +15,7 @@ import { warehouseShortLabel } from "@/lib/warehouseMeta";
 import { WAREHOUSE_STATUS_LABELS } from "@/lib/warehouseOrders";
 import { saveProductUnitBarcode } from "@/lib/saveProductUnit";
 import { orderCodesMatch } from "@/lib/orderBarcode";
+import { withRetry } from "@/lib/networkRetry";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -61,9 +62,56 @@ function lineMatches(it: WarehouseOrderItem, code: string) {
   return !!digits && digits.length >= 6 && bc === digits;
 }
 
+type PackDraft = {
+  packed: Record<string, number>;
+  received: Record<string, number>;
+};
+
+function draftKey(orderId: string, mode: Mode) {
+  return `phone-pack-draft:${mode}:${orderId}`;
+}
+
+function readDraft(orderId: string, mode: Mode): PackDraft | null {
+  try {
+    const raw = sessionStorage.getItem(draftKey(orderId, mode));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PackDraft;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      packed: parsed.packed || {},
+      received: parsed.received || {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(orderId: string, mode: Mode, draft: PackDraft) {
+  try {
+    sessionStorage.setItem(draftKey(orderId, mode), JSON.stringify(draft));
+  } catch {
+    /* ignore quota */
+  }
+}
+
+function clearDraft(orderId: string, mode: Mode) {
+  try {
+    sessionStorage.removeItem(draftKey(orderId, mode));
+  } catch {
+    /* ignore */
+  }
+}
+
 export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
   const { warehouseId: scopedWhId, isStoreScoped } = useStoreScope();
-  const { data: orders, isLoading } = useWarehouseOrders({
+  const {
+    data: orders,
+    isLoading,
+    isError: listError,
+    error: listErrorObj,
+    refetch: refetchList,
+    isFetching: listFetching,
+  } = useWarehouseOrders({
     status: "ALL",
     limit: 200,
     warehouseId: isStoreScoped ? scopedWhId : null,
@@ -77,7 +125,14 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
   }, [orders, mode]);
 
   const [orderId, setOrderId] = useState<string | null>(null);
-  const { data: order, isLoading: detailLoading, refetch } = useWarehouseOrder(orderId);
+  const {
+    data: order,
+    isLoading: detailLoading,
+    isError: detailError,
+    error: detailErrorObj,
+    refetch,
+    isFetching: detailFetching,
+  } = useWarehouseOrder(orderId);
   const { savePacking, addItem, confirmReceive } = useWarehouseOrderMutations();
   const { products, refreshProducts } = useProducts();
   const { toast } = useToast();
@@ -91,6 +146,15 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
   const [packed, setPacked] = useState<Record<string, number>>({});
   const [received, setReceived] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
+  const hydratedOrderId = useRef<string | null>(null);
+  const saveChain = useRef(Promise.resolve());
+  const pendingSaves = useRef(0);
+  const saveFailed = useRef(false);
+  const packedRef = useRef(packed);
+  packedRef.current = packed;
   const [overage, setOverage] = useState<null | {
     next: number;
     message: string;
@@ -110,6 +174,7 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
   const [unitScan, setUnitScan] = useState(false);
   const scanRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
+  const qtyCardRef = useRef<HTMLDivElement>(null);
 
   const catalog = useMemo(
     () => (Array.isArray(products) ? (products as CatalogRow[]) : []),
@@ -118,15 +183,42 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
 
   useEffect(() => {
     if (!order) return;
+    if (hydratedOrderId.current === order.id) return;
+    const draft = readDraft(order.id, mode);
     const nextPacked: Record<string, number> = {};
     const nextRecv: Record<string, number> = {};
     for (const it of order.order_items) {
-      nextPacked[it.id] = it.qty_packed == null ? 0 : Number(it.qty_packed) || 0;
-      nextRecv[it.id] = it.qty_received == null ? 0 : Number(it.qty_received) || 0;
+      nextPacked[it.id] =
+        draft?.packed[it.id] != null
+          ? draft.packed[it.id]
+          : it.qty_packed == null
+            ? 0
+            : Number(it.qty_packed) || 0;
+      nextRecv[it.id] =
+        draft?.received[it.id] != null
+          ? draft.received[it.id]
+          : it.qty_received == null
+            ? 0
+            : Number(it.qty_received) || 0;
     }
+    hydratedOrderId.current = order.id;
     setPacked(nextPacked);
     setReceived(nextRecv);
-  }, [order]);
+  }, [order, mode]);
+
+  useEffect(() => {
+    if (!orderId || hydratedOrderId.current !== orderId) return;
+    writeDraft(orderId, mode, { packed, received });
+  }, [orderId, mode, packed, received]);
+
+  useEffect(() => {
+    if (!isLoading && !detailLoading) {
+      setLoadTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setLoadTimedOut(true), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [isLoading, detailLoading, orderId]);
 
   const active = order?.order_items.find((it) => it.id === activeId) || null;
 
@@ -142,6 +234,7 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
     setQtyText("1");
     setOffOrder(null);
     requestAnimationFrame(() => {
+      qtyCardRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
       qtyRef.current?.focus();
       qtyRef.current?.select();
     });
@@ -239,36 +332,66 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
     setScan("");
   };
 
-  const persistPack = async (nextPacked: Record<string, number>) => {
+  const persistPack = async (
+    nextPacked: Record<string, number>,
+    options?: { lines?: WarehouseOrderItem[]; notify?: boolean; refresh?: boolean },
+  ) => {
     if (!order) return;
+    const lines = options?.lines || order.order_items;
     await savePacking.mutateAsync({
       orderId: order.id,
-      lines: order.order_items.map((it) => ({
+      lines: lines.map((it) => ({
         itemId: it.id,
         qtyPacked: nextPacked[it.id] ?? 0,
         unit: it.unit,
         barcode: it.barcode,
       })),
+      notify: options?.notify,
+      refresh: options?.refresh,
     });
-    await refetch();
   };
 
-  const applyQty = async (confirmedOverage: boolean) => {
+  const queuePackSave = (item: WarehouseOrderItem, nextPacked: Record<string, number>) => {
+    pendingSaves.current += 1;
+    setSaveState("saving");
+    setSaveError(null);
+    saveChain.current = saveChain.current
+      .catch(() => undefined)
+      .then(async () => {
+        await persistPack(nextPacked, {
+          lines: [item],
+          notify: false,
+          refresh: false,
+        });
+      })
+      .then(() => {
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
+        if (pendingSaves.current === 0 && !saveFailed.current) setSaveState("saved");
+      })
+      .catch((e) => {
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
+        saveFailed.current = true;
+        setSaveState("error");
+        setSaveError(e instanceof Error ? e.message : "Không lưu được số soạn");
+      });
+  };
+
+  const applyQty = (confirmedOverage: boolean, direction: "add" | "sub" = "add") => {
     if (!order || !active) return;
-    const add = Number(String(qtyText).replace(",", "."));
-    if (!Number.isFinite(add) || add <= 0) {
+    const amount = Number(String(qtyText).replace(",", "."));
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast({
         title: "Số lượng không hợp lệ",
-        description: "Nhập số lượng lớn hơn 0 rồi bấm OK.",
+        description: "Nhập số lượng lớn hơn 0 rồi bấm OK hoặc Giảm.",
         variant: "destructive",
       });
       return;
     }
     const current =
       mode === "pack" ? packedQty(active, packed) : receivedQty(active, received);
-    const next = current + add;
+    const next = direction === "sub" ? Math.max(0, current - amount) : current + amount;
     const limit = mode === "pack" ? orderedQty(active) : packedQty(active, packed);
-    if (!confirmedOverage && next > limit) {
+    if (direction === "add" && !confirmedOverage && next > limit) {
       setOverage({
         next,
         message:
@@ -279,32 +402,68 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
       return;
     }
 
-    setBusy(true);
-    try {
-      if (mode === "pack") {
-        const nextPacked = { ...packed, [active.id]: next };
-        setPacked(nextPacked);
-        await persistPack(nextPacked);
-      } else {
-        setReceived((prev) => ({ ...prev, [active.id]: next }));
-      }
-      toast({
-        title: mode === "pack" ? "Đã cộng số soạn" : "Đã cộng số nhận",
-        description: `${active.product_slug || active.product_name}: +${add} → ${next}`,
-      });
-      setActiveId(null);
-      setOverage(null);
-      setQtyText("1");
-      focusScan();
-    } catch (e) {
-      toast({
-        title: "Không lưu được",
-        description: e instanceof Error ? e.message : "Lỗi",
-        variant: "destructive",
-      });
-    } finally {
-      setBusy(false);
+    if (mode === "pack") {
+      const nextPacked = { ...packed, [active.id]: next };
+      setPacked(nextPacked);
+      queuePackSave(active, nextPacked);
+    } else {
+      setReceived((prev) => ({ ...prev, [active.id]: next }));
     }
+    toast({
+      title:
+        direction === "sub"
+          ? mode === "pack"
+            ? "Đã giảm số soạn"
+            : "Đã giảm số nhận"
+          : mode === "pack"
+            ? "Đã cộng số soạn"
+            : "Đã cộng số nhận",
+      description: `${active.product_slug || active.product_name}: ${direction === "sub" ? "−" : "+"}${amount} → ${next}`,
+    });
+    setActiveId(null);
+    setOverage(null);
+    setQtyText("1");
+    focusScan();
+  };
+
+  const nudgeQty = (delta: number) => {
+    if (!order || !active) return;
+    const current =
+      mode === "pack" ? packedQty(active, packed) : receivedQty(active, received);
+    const next = Math.max(0, current + delta);
+    if (mode === "pack") {
+      const nextPacked = { ...packed, [active.id]: next };
+      setPacked(nextPacked);
+      queuePackSave(active, nextPacked);
+    } else {
+      setReceived((prev) => ({ ...prev, [active.id]: next }));
+    }
+  };
+
+  const retryFailedSave = () => {
+    if (!order || mode !== "pack") return;
+    const snapshot = { ...packedRef.current };
+    pendingSaves.current += 1;
+    saveFailed.current = false;
+    setSaveState("saving");
+    saveChain.current = saveChain.current
+      .catch(() => undefined)
+      .then(async () => {
+        await persistPack(snapshot, { notify: false, refresh: false });
+      })
+      .then(() => {
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
+        if (pendingSaves.current === 0 && !saveFailed.current) {
+          setSaveState("saved");
+          setSaveError(null);
+        }
+      })
+      .catch((e) => {
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
+        saveFailed.current = true;
+        setSaveState("error");
+        setSaveError(e instanceof Error ? e.message : "Không lưu được số soạn");
+      });
   };
 
   const addOffOrder = async () => {
@@ -344,6 +503,7 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
               : snapshot[it.id] ?? 0;
         }
         setPacked(nextPacked);
+        hydratedOrderId.current = fresh.data.id;
         await savePacking.mutateAsync({
           orderId: order.id,
           lines: fresh.data.order_items.map((it) => ({
@@ -352,8 +512,9 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
             unit: it.unit,
             barcode: it.barcode,
           })),
+          notify: false,
+          refresh: false,
         });
-        await refetch();
       } else if (created) {
         setReceived((prev) => ({ ...prev, [created.id]: Math.max(1, add) }));
       }
@@ -421,7 +582,14 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
           setBusy(false);
           return;
         }
-        await persistPack(packed);
+        await saveChain.current.catch(() => undefined);
+        await withRetry(() => persistPack(packed, { notify: true, refresh: true }), {
+          attempts: 3,
+          timeoutMs: 15_000,
+          timeoutMessage: "Lưu soạn hàng quá lâu. Kiểm tra mạng rồi thử lại.",
+        });
+        clearDraft(order.id, mode);
+        setSaveState("saved");
         toast({ title: "Đã lưu soạn hàng", description: order.order_code || "" });
       } else {
         if (!order.source_warehouse_id) {
@@ -463,11 +631,26 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || listError) {
     return (
-      <div className="flex items-center justify-center gap-2 py-12 text-muted-foreground">
-        <Loader2 className="h-5 w-5 animate-spin" />
-        Đang tải phiếu…
+      <div className="flex flex-col items-center justify-center gap-3 py-12 text-muted-foreground">
+        {isLoading && !listError ? (
+          <>
+            <Loader2 className="h-5 w-5 animate-spin" />
+            Đang tải phiếu…
+          </>
+        ) : (
+          <p className="text-sm text-destructive">
+            {listErrorObj instanceof Error
+              ? listErrorObj.message
+              : "Không tải được danh sách phiếu."}
+          </p>
+        )}
+        {(listError || loadTimedOut) && (
+          <Button type="button" variant="outline" onClick={() => void refetchList()}>
+            {listFetching ? "Đang thử lại…" : "Thử lại"}
+          </Button>
+        )}
       </div>
     );
   }
@@ -564,11 +747,38 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
     );
   }
 
-  if (detailLoading || !order) {
+  if (detailLoading || detailError || !order) {
     return (
-      <div className="flex items-center justify-center gap-2 py-12 text-muted-foreground">
-        <Loader2 className="h-5 w-5 animate-spin" />
-        Đang mở phiếu…
+      <div className="flex flex-col items-center justify-center gap-3 py-12 text-muted-foreground">
+        {detailLoading && !detailError ? (
+          <>
+            <Loader2 className="h-5 w-5 animate-spin" />
+            Đang mở phiếu…
+          </>
+        ) : (
+          <p className="text-sm text-destructive">
+            {detailErrorObj instanceof Error
+              ? detailErrorObj.message
+              : "Không mở được phiếu."}
+          </p>
+        )}
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              hydratedOrderId.current = null;
+              setOrderId(null);
+            }}
+          >
+            Về danh sách
+          </Button>
+          {(detailError || loadTimedOut) && (
+            <Button type="button" onClick={() => void refetch()}>
+              {detailFetching ? "Đang thử lại…" : "Thử lại"}
+            </Button>
+          )}
+        </div>
       </div>
     );
   }
@@ -581,13 +791,17 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
   const previewAdd = Number(String(qtyText).replace(",", ".")) || 0;
 
   return (
-    <div className="space-y-3 pb-36" data-testid="phone-scan-screen">
+    <div
+      className={cn("space-y-3", active ? "pb-56" : "pb-28")}
+      data-testid="phone-scan-screen"
+    >
       <div className="flex items-center gap-2">
         <Button
           type="button"
           variant="ghost"
           size="icon"
           onClick={() => {
+            hydratedOrderId.current = null;
             setOrderId(null);
             setActiveId(null);
             setOffOrder(null);
@@ -642,13 +856,42 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
             <Camera className="h-5 w-5" />
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Quét liên tục: nhập số lượng, bấm OK, rồi quét mã tiếp. Số mới được cộng vào số đã đếm.
-        </p>
+        {!active && (
+          <p className="text-xs text-muted-foreground">
+            Quét liên tục: nhập số lượng, bấm OK, rồi quét mã tiếp. Số mới được cộng vào số đã đếm.
+            Soạn dư thì bấm Giảm.
+          </p>
+        )}
+        {mode === "pack" && saveState !== "idle" && (
+          <div
+            className={cn(
+              "rounded-md px-2 py-1 text-xs",
+              saveState === "error"
+                ? "bg-destructive/10 text-destructive"
+                : "bg-muted text-muted-foreground",
+            )}
+            data-testid="phone-save-status"
+          >
+            {saveState === "saving" && "Đang lưu số soạn…"}
+            {saveState === "saved" && "Đã lưu số soạn"}
+            {saveState === "error" && (
+              <span className="flex items-center justify-between gap-2">
+                <span>{saveError || "Mất kết nối khi lưu"}</span>
+                <Button type="button" size="sm" variant="outline" onClick={retryFailedSave}>
+                  Thử lại
+                </Button>
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {active && (
-        <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 space-y-3" data-testid="phone-qty-card">
+        <div
+          ref={qtyCardRef}
+          className="rounded-xl border border-sky-200 bg-sky-50 p-3 space-y-3"
+          data-testid="phone-qty-card"
+        >
           <div>
             <div className="font-semibold">{active.product_name}</div>
             <div className="font-mono text-xs text-muted-foreground">
@@ -675,7 +918,7 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
               <div className="text-lg font-bold tabular-nums" data-testid="phone-running-qty">
                 {mode === "pack"
                   ? currentRunning + previewAdd
-                  : receivedQty(active, received)}
+                  : receivedQty(active, received) + previewAdd}
               </div>
             </div>
           </div>
@@ -685,29 +928,36 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
               {receivedQty(active, received) + previewAdd}
             </p>
           )}
-          <div className="space-y-1">
-            <Label htmlFor="phone-qty">Số lượng lần này (cộng dồn)</Label>
-            <Input
-              id="phone-qty"
-              ref={qtyRef}
-              data-testid="phone-qty-input"
-              inputMode="decimal"
-              className="h-12 text-lg font-semibold"
-              value={qtyText}
-              onChange={(e) => setQtyText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void applyQty(false);
-                }
-              }}
-            />
+          <div className="flex items-center justify-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="h-12 w-12"
+              data-testid="phone-qty-minus"
+              onClick={() => nudgeQty(-1)}
+              aria-label="Giảm 1"
+            >
+              <Minus className="h-5 w-5" />
+            </Button>
+            <div className="min-w-16 text-center text-xl font-bold tabular-nums">
+              {currentRunning}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-12 w-12"
+              data-testid="phone-qty-plus"
+              onClick={() => nudgeQty(1)}
+              aria-label="Tăng 1"
+            >
+              <Plus className="h-5 w-5" />
+            </Button>
           </div>
           <div className="flex gap-2">
             <Button
               type="button"
               variant="outline"
-              className="h-12 flex-1"
+              className="h-11 flex-1"
               onClick={() => {
                 setActiveId(null);
                 focusScan();
@@ -717,24 +967,15 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
             </Button>
             <Button
               type="button"
-              className="h-12 flex-1"
-              data-testid="phone-ok"
-              disabled={busy}
-              onClick={() => void applyQty(false)}
+              variant="secondary"
+              className="h-11 flex-1"
+              data-testid="phone-add-unit"
+              onClick={() => setUnitFormOpen(true)}
             >
-              OK
+              <Plus className="mr-1 h-4 w-4" />
+              ĐVT / mã vạch
             </Button>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full"
-            data-testid="phone-add-unit"
-            onClick={() => setUnitFormOpen(true)}
-          >
-            <Plus className="mr-1 h-4 w-4" />
-            Thêm đơn vị tính / mã vạch
-          </Button>
         </div>
       )}
 
@@ -870,17 +1111,59 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
         })}
       </div>
 
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 p-3">
-        <Button
-          type="button"
-          className="h-12 w-full"
-          data-testid={mode === "pack" ? "phone-finish-pack" : "phone-finish-receive"}
-          disabled={busy}
-          onClick={() => void finish()}
-        >
-          {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-          {mode === "pack" ? "Lưu soạn hàng" : "Xác nhận nhận hàng"}
-        </Button>
+      <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 p-3 space-y-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        {active ? (
+          <>
+            <div className="space-y-1">
+              <Label htmlFor="phone-qty">Số lượng lần này</Label>
+              <Input
+                id="phone-qty"
+                ref={qtyRef}
+                data-testid="phone-qty-input"
+                inputMode="decimal"
+                className="h-12 text-lg font-semibold"
+                value={qtyText}
+                onChange={(e) => setQtyText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    applyQty(false, "add");
+                  }
+                }}
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                className="h-12 flex-1"
+                data-testid="phone-reduce"
+                onClick={() => applyQty(false, "sub")}
+              >
+                Giảm
+              </Button>
+              <Button
+                type="button"
+                className="h-12 flex-[1.4]"
+                data-testid="phone-ok"
+                onClick={() => applyQty(false, "add")}
+              >
+                OK
+              </Button>
+            </div>
+          </>
+        ) : (
+          <Button
+            type="button"
+            className="h-12 w-full"
+            data-testid={mode === "pack" ? "phone-finish-pack" : "phone-finish-receive"}
+            disabled={busy}
+            onClick={() => void finish()}
+          >
+            {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            {mode === "pack" ? "Lưu soạn hàng" : "Xác nhận nhận hàng"}
+          </Button>
+        )}
       </div>
 
       {cameraOpen && (
@@ -920,7 +1203,7 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
                   void finish(true);
                   return;
                 }
-                void applyQty(true);
+                applyQty(true, "add");
               }}
             >
               Vẫn lưu số vượt
