@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -34,6 +35,7 @@ import {
   demoUpdateItemQty,
   isPhonePackDemo,
 } from "@/lib/phonePackDemo";
+import { withRetry, withTimeout } from "@/lib/networkRetry";
 
 export { warehouseShortLabel };
 
@@ -270,15 +272,6 @@ function mapOrder(row: Record<string, unknown>): WarehouseOrder {
   };
 }
 
-function mapOrderWithFlags(
-  row: Record<string, unknown>,
-  products: Product[],
-): WarehouseOrder {
-  const order = mapOrder(row);
-  order.order_items = attachProductFlags(order.order_items, products);
-  return order;
-}
-
 /** Resolve kho Q7 id — bắt buộc cho phiếu DH */
 async function resolveQ7WarehouseId(): Promise<string> {
   const { data, error } = await supabase
@@ -347,7 +340,7 @@ async function fetchMixHintsBySlug(slugs: string[]) {
     ...new Set(slugs.map((s) => normalizeOrderCodeText(s)).filter(Boolean)),
   ];
   if (!unique.length) return new Map<string, Record<string, string | null>>();
-  let select = "slug, name, category_group, sku_industry, sku_detail";
+  const select = "slug, name, category_group, sku_industry, sku_detail";
   let { data, error } = await supabase
     .from("products")
     .select(select)
@@ -492,114 +485,144 @@ function applyWarehouseOrderFilters<T extends { eq: (c: string, v: unknown) => T
 
 export function useWarehouseOrders(filters: WarehouseOrderFilters = {}) {
   const { products: sharedProducts = [] } = useProducts();
-  const productSignature = sharedProducts
-    .map((product) => `${product.id}:${product.slug || ""}:${product.is_new ? 1 : 0}:${product.is_out_stock ? 1 : 0}:${product.is_locked ? 1 : 0}`)
-    .join("|");
 
-  return useQuery({
-    queryKey: ["warehouse-orders", filters, productSignature],
-    queryFn: async () => {
-      if (isPhonePackDemo()) {
-        let list = demoOrders();
-        if (filters.status && filters.status !== "ALL") {
-          list = list.filter((o) => o.status === filters.status);
-        }
-        if (filters.warehouseId) {
-          list = list.filter((o) => o.warehouse_id === filters.warehouseId);
-        }
-        return list.map((row) => mapOrderWithFlags(row as unknown as Record<string, unknown>, sharedProducts));
-      }
-      let q = applyWarehouseOrderFilters(
-        supabase
-          .from("orders")
-          .select(ORDER_SELECT)
-          .order("created_at", { ascending: false })
-          .order("stt", { referencedTable: "order_items", ascending: true })
-          .limit(filters.limit ?? 150),
-        filters,
-      );
+  const query = useQuery({
+    queryKey: ["warehouse-orders", filters],
+    queryFn: async () =>
+      withRetry(
+        async () => {
+          if (isPhonePackDemo()) {
+            let list = demoOrders();
+            if (filters.status && filters.status !== "ALL") {
+              list = list.filter((o) => o.status === filters.status);
+            }
+            if (filters.warehouseId) {
+              list = list.filter((o) => o.warehouse_id === filters.warehouseId);
+            }
+            return list.map((row) => mapOrder(row as unknown as Record<string, unknown>));
+          }
+          const q = applyWarehouseOrderFilters(
+            supabase
+              .from("orders")
+              .select(ORDER_SELECT)
+              .order("created_at", { ascending: false })
+              .order("stt", { referencedTable: "order_items", ascending: true })
+              .limit(filters.limit ?? 150),
+            filters,
+          );
 
-      const { data, error } = await q;
-      if (error && /short_name|print_name|address|is_gift|stt_locked_at|printed_at/i.test(error.message || "")) {
-        const q2 = applyWarehouseOrderFilters(
-          supabase
-            .from("orders")
-            .select(ORDER_SELECT_BASIC.replace(", is_gift", ""))
-            .order("created_at", { ascending: false })
-            .limit(filters.limit ?? 150),
-          filters,
-        );
-        const retry = await q2;
-        if (retry.error) throw retry.error;
-        return ((retry.data as unknown as Record<string, unknown>[]) || []).map(
-          mapOrder,
-        );
-      }
-      if (error) throw error;
-      return ((data as unknown as Record<string, unknown>[]) || []).map((row) =>
-        mapOrderWithFlags(row, sharedProducts),
-      );
-    },
+          const { data, error } = await q;
+          if (error && /short_name|print_name|address|is_gift|stt_locked_at|printed_at/i.test(error.message || "")) {
+            const q2 = applyWarehouseOrderFilters(
+              supabase
+                .from("orders")
+                .select(ORDER_SELECT_BASIC.replace(", is_gift", ""))
+                .order("created_at", { ascending: false })
+                .limit(filters.limit ?? 150),
+              filters,
+            );
+            const retry = await q2;
+            if (retry.error) throw retry.error;
+            return ((retry.data as unknown as Record<string, unknown>[]) || []).map(
+              mapOrder,
+            );
+          }
+          if (error) throw error;
+          return ((data as unknown as Record<string, unknown>[]) || []).map(mapOrder);
+        },
+        {
+          attempts: 3,
+          timeoutMs: 18_000,
+          timeoutMessage: "Tải danh sách phiếu quá lâu. Kiểm tra mạng rồi thử lại.",
+        },
+      ),
     staleTime: 15_000,
+    retry: 0,
   });
+
+  const data = useMemo(() => {
+    if (!query.data) return query.data;
+    return query.data.map((order) => ({
+      ...order,
+      order_items: attachProductFlags(order.order_items, sharedProducts),
+    }));
+  }, [query.data, sharedProducts]);
+
+  return { ...query, data };
 }
 
 export function useWarehouseOrder(orderId: string | null) {
   const { products: sharedProducts = [] } = useProducts();
-  const productSignature = sharedProducts
-    .map((product) => `${product.id}:${product.slug || ""}:${product.is_new ? 1 : 0}:${product.is_out_stock ? 1 : 0}:${product.is_locked ? 1 : 0}`)
-    .join("|");
 
-  return useQuery({
-    queryKey: ["warehouse-order", orderId, productSignature],
+  const query = useQuery({
+    queryKey: ["warehouse-order", orderId],
     enabled: !!orderId,
-    queryFn: async () => {
-      if (isPhonePackDemo()) {
-        const row = demoOrder(orderId!);
-        if (!row) throw new Error("Không tìm thấy phiếu demo.");
-        return mapOrderWithFlags(row as unknown as Record<string, unknown>, sharedProducts);
-      }
-      let { data, error } = await supabase
-        .from("orders")
-        .select(ORDER_SELECT)
-        .eq("id", orderId!)
-        .order("stt", { referencedTable: "order_items", ascending: true })
-        .single();
+    queryFn: async () =>
+      withRetry(
+        async () => {
+          if (isPhonePackDemo()) {
+            const row = demoOrder(orderId!);
+            if (!row) throw new Error("Không tìm thấy phiếu demo.");
+            return mapOrder(row as unknown as Record<string, unknown>);
+          }
+          let { data, error } = await supabase
+            .from("orders")
+            .select(ORDER_SELECT)
+            .eq("id", orderId!)
+            .order("stt", { referencedTable: "order_items", ascending: true })
+            .single();
 
-      if (error && /short_name|print_name|address|is_gift|stt_locked_at|printed_at/i.test(error.message || "")) {
-        const retry = await supabase
-          .from("orders")
-          .select(ORDER_SELECT_BASIC.replace(", is_gift", ""))
-          .eq("id", orderId!)
-          .single();
-        data = retry.data;
-        error = retry.error;
-      }
+          if (error && /short_name|print_name|address|is_gift|stt_locked_at|printed_at/i.test(error.message || "")) {
+            const retry = await supabase
+              .from("orders")
+              .select(ORDER_SELECT_BASIC.replace(", is_gift", ""))
+              .eq("id", orderId!)
+              .single();
+            data = retry.data;
+            error = retry.error;
+          }
 
-      // Fallback nếu chưa chạy migration line_notes / barcode / unit
-      if (
-        error &&
-        /line_notes|barcode|unit/i.test(error.message || "")
-      ) {
-        const fallbackSelect = `
+          // Fallback nếu chưa chạy migration line_notes / barcode / unit
+          if (
+            error &&
+            /line_notes|barcode|unit/i.test(error.message || "")
+          ) {
+            const fallbackSelect = `
   id, order_code, order_kind, customer_name, status, created_at, updated_at, notes,
   warehouse_id, source_warehouse_id, packing_date, packing_shift, total_amount,
   source_warehouse:source_warehouse_id ( id, code, name ),
   warehouse:warehouse_id ( id, code, name ),
   order_items ( id, product_name, product_slug, price, quantity, qty_requested, qty_packed, qty_received )
 `;
-        const retry = await supabase
-          .from("orders")
-          .select(fallbackSelect)
-          .eq("id", orderId!)
-          .single();
-        data = retry.data;
-        error = retry.error;
-      }
-      if (error) throw error;
-      return mapOrderWithFlags(data as unknown as Record<string, unknown>, sharedProducts);
-    },
+            const retry = await supabase
+              .from("orders")
+              .select(fallbackSelect)
+              .eq("id", orderId!)
+              .single();
+            data = retry.data;
+            error = retry.error;
+          }
+          if (error) throw error;
+          return mapOrder(data as unknown as Record<string, unknown>);
+        },
+        {
+          attempts: 3,
+          timeoutMs: 15_000,
+          timeoutMessage: "Mở phiếu quá lâu. Kiểm tra mạng rồi thử lại.",
+        },
+      ),
+    retry: 0,
   });
+
+  const data = useMemo(() => {
+    if (!query.data) return query.data;
+    return {
+      ...query.data,
+      order_items: attachProductFlags(query.data.order_items, sharedProducts),
+    };
+  }, [query.data, sharedProducts]);
+
+  return { ...query, data };
 }
 
 export type SaveOrderInput = {
@@ -1328,53 +1351,82 @@ export function useWarehouseOrderMutations() {
         unit?: string | null;
         barcode?: string | null;
       }[];
+      /** false khi lưu từng dòng lúc soạn — không chờ Telegram / refetch */
+      notify?: boolean;
+      refresh?: boolean;
     }) => {
-      if (isPhonePackDemo()) {
-        demoSavePacking(input.orderId, input.lines);
+      await withRetry(
+        async () => {
+          if (isPhonePackDemo()) {
+            demoSavePacking(input.orderId, input.lines);
+            return;
+          }
+          const { data: ord, error: loadErr } = await supabase
+            .from("orders")
+            .select("status")
+            .eq("id", input.orderId)
+            .single();
+          if (loadErr) throw loadErr;
+          const st = (ord as { status: string }).status;
+          if (st === "completed" || st === "cancelled") {
+            throw new Error("Không soạn được phiếu đã nhận / đã hủy.");
+          }
+
+          const chunkSize = 20;
+          for (let i = 0; i < input.lines.length; i += chunkSize) {
+            const slice = input.lines.slice(i, i + chunkSize);
+            await Promise.all(
+              slice.map(async (line) => {
+                const patch: Record<string, unknown> = {
+                  qty_packed: line.qtyPacked,
+                };
+                if (line.unit != null && String(line.unit).trim()) {
+                  patch.unit = String(line.unit).trim();
+                }
+                if (line.barcode !== undefined) {
+                  patch.barcode = line.barcode;
+                }
+                const { error } = await supabase
+                  .from("order_items")
+                  .update(patch as never)
+                  .eq("id", line.itemId);
+                if (error) throw error;
+              }),
+            );
+          }
+          const { error } = await supabase
+            .from("orders")
+            .update({ status: "processing" } as never)
+            .eq("id", input.orderId);
+          if (error) throw error;
+        },
+        {
+          attempts: 3,
+          timeoutMs: 12_000,
+          timeoutMessage: "Lưu số soạn quá lâu. Kiểm tra mạng rồi thử lại.",
+        },
+      );
+
+      if (input.notify !== false) {
+        void loadOrderTelegramCtx(input.orderId).then((ctx) =>
+          notifyWarehouseEvent({
+            event: "order_packed",
+            ...ctx,
+            extra: `${input.lines.length} dòng đã soạn`,
+          }),
+        );
+      }
+    },
+    retry: 0,
+    onSuccess: (_data, input) => {
+      if (input.refresh === false) {
+        void qc.invalidateQueries({ queryKey: ["warehouse-order", input.orderId] });
         return;
       }
-      const { data: ord, error: loadErr } = await supabase
-        .from("orders")
-        .select("status")
-        .eq("id", input.orderId)
-        .single();
-      if (loadErr) throw loadErr;
-      const st = (ord as { status: string }).status;
-      if (st === "completed" || st === "cancelled") {
-        throw new Error("Không soạn được phiếu đã nhận / đã hủy.");
-      }
-
-      for (const line of input.lines) {
-        const patch: Record<string, unknown> = {
-          qty_packed: line.qtyPacked,
-        };
-        if (line.unit != null && String(line.unit).trim()) {
-          patch.unit = String(line.unit).trim();
-        }
-        if (line.barcode !== undefined) {
-          patch.barcode = line.barcode;
-        }
-        const { error } = await supabase
-          .from("order_items")
-          .update(patch as never)
-          .eq("id", line.itemId);
-        if (error) throw error;
-      }
-      const { error } = await supabase
-        .from("orders")
-        .update({ status: "processing" } as never)
-        .eq("id", input.orderId);
-      if (error) throw error;
-
-      const ctx = await loadOrderTelegramCtx(input.orderId);
-      void notifyWarehouseEvent({
-        event: "order_packed",
-        ...ctx,
-        extra: `${input.lines.length} dòng đã soạn`,
-      });
-    },
-    onSuccess: async () => {
-      await invalidate();
+      void qc.invalidateQueries({ queryKey: ["warehouse-orders"] });
+      void qc.invalidateQueries({ queryKey: ["warehouse-order"] });
+      void qc.invalidateQueries({ queryKey: ["packing-orders"] });
+      void qc.invalidateQueries({ queryKey: ["week-orders"] });
     },
   });
 
@@ -1390,171 +1442,185 @@ export function useWarehouseOrderMutations() {
       }[];
       sourceWarehouseId: string;
     }) => {
-      if (isPhonePackDemo()) {
-        demoConfirmReceive(input.orderId, input.lines);
-        return;
-      }
-      if (!input.sourceWarehouseId) {
-        throw new Error("Thiếu kho xuất — không trừ tồn được.");
-      }
-
-      const { data: ord, error: loadErr } = await supabase
-        .from("orders")
-        .select("status, stock_posted_at")
-        .eq("id", input.orderId)
-        .single();
-      let alreadyPosted = false;
-      let st = "";
-      if (loadErr && /stock_posted_at|column/i.test(loadErr.message || "")) {
-        const fb = await supabase
-          .from("orders")
-          .select("status")
-          .eq("id", input.orderId)
-          .single();
-        if (fb.error) throw fb.error;
-        st = (fb.data as { status: string }).status;
-      } else if (loadErr) {
-        throw loadErr;
-      } else {
-        st = (ord as { status: string }).status;
-        alreadyPosted = !!(ord as { stock_posted_at?: string | null }).stock_posted_at;
-      }
-      if (st === "completed") throw new Error("Phiếu đã nhận rồi.");
-      if (st === "cancelled") throw new Error("Phiếu đã hủy.");
-
-      for (const line of input.lines) {
-        const { error } = await supabase
-          .from("order_items")
-          .update({ qty_received: line.qtyReceived } as never)
-          .eq("id", line.itemId);
-        if (error) throw error;
-      }
-
-      if (!alreadyPosted) {
-      for (const line of input.lines) {
-        const deduct = line.qtyReceived;
-        if (deduct <= 0 || !line.productSlug) continue;
-
-        const { data: product } = await supabase
-          .from("products")
-          .select("id, stock_quantity, unit, unit_2")
-          .eq("slug", line.productSlug)
-          .maybeSingle();
-
-        if (!product) continue;
-        const productId = (product as { id: string }).id;
-        const unitLabel =
-          String(line.unit || "").trim() ||
-          String((product as { unit: string | null }).unit || "").trim() ||
-          "cái";
-        const unitKey = toStockUnitKey(unitLabel);
-
-        const withUnit = await supabase
-          .from("stock_on_hand" as never)
-          .select("id, quantity, unit_key")
-          .eq("warehouse_id", input.sourceWarehouseId)
-          .eq("product_id", productId)
-          .eq("unit_key", unitKey)
-          .maybeSingle();
-
-        let stock = withUnit.data as {
-          id: string;
-          quantity: number;
-          unit_key?: string;
-        } | null;
-        const stockErr = withUnit.error;
-
-        if (
-          (stockErr && /unit_key|column/i.test(stockErr.message || "")) ||
-          (!stock && !stockErr)
-        ) {
-          const fb = await supabase
-            .from("stock_on_hand" as never)
-            .select("id, quantity")
-            .eq("warehouse_id", input.sourceWarehouseId)
-            .eq("product_id", productId)
-            .limit(1)
-            .maybeSingle();
-          if (!fb.error) {
-            stock = fb.data as { id: string; quantity: number } | null;
+      await withTimeout(
+        (async () => {
+          if (isPhonePackDemo()) {
+            demoConfirmReceive(input.orderId, input.lines);
+            return;
           }
-        }
+          if (!input.sourceWarehouseId) {
+            throw new Error("Thiếu kho xuất — không trừ tồn được.");
+          }
 
-        const current = stock?.quantity ?? 0;
-        const next = Math.max(0, current - deduct);
-
-        if (stock) {
-          const { error } = await supabase
-            .from("stock_on_hand" as never)
-            .update({
-              quantity: next,
-              updated_at: new Date().toISOString(),
-            } as never)
-            .eq("id", stock.id);
-          if (error) throw error;
-        } else {
-          const { error } = await supabase.from("stock_on_hand" as never).insert({
-            warehouse_id: input.sourceWarehouseId,
-            product_id: productId,
-            quantity: 0,
-            unit: unitLabel,
-            unit_key: unitKey,
-          } as never);
-          if (error && /unit_key|column/i.test(error.message || "")) {
-            const fb = await supabase.from("stock_on_hand" as never).insert({
-              warehouse_id: input.sourceWarehouseId,
-              product_id: productId,
-              quantity: 0,
-            } as never);
+          const { data: ord, error: loadErr } = await supabase
+            .from("orders")
+            .select("status, stock_posted_at")
+            .eq("id", input.orderId)
+            .single();
+          let alreadyPosted = false;
+          let st = "";
+          if (loadErr && /stock_posted_at|column/i.test(loadErr.message || "")) {
+            const fb = await supabase
+              .from("orders")
+              .select("status")
+              .eq("id", input.orderId)
+              .single();
             if (fb.error) throw fb.error;
-          } else if (error) {
-            throw error;
+            st = (fb.data as { status: string }).status;
+          } else if (loadErr) {
+            throw loadErr;
+          } else {
+            st = (ord as { status: string }).status;
+            alreadyPosted = !!(ord as { stock_posted_at?: string | null }).stock_posted_at;
           }
-        }
+          if (st === "completed") throw new Error("Phiếu đã nhận rồi.");
+          if (st === "cancelled") throw new Error("Phiếu đã hủy.");
 
-        const { data: wh } = await supabase
-          .from("warehouses" as never)
-          .select("code")
-          .eq("id", input.sourceWarehouseId)
-          .maybeSingle();
-        if ((wh as { code: string } | null)?.code === "Q7") {
-          const { data: allUnits } = await supabase
-            .from("stock_on_hand" as never)
-            .select("quantity")
-            .eq("warehouse_id", input.sourceWarehouseId)
-            .eq("product_id", productId);
-          const sum = ((allUnits as { quantity: number }[] | null) ?? []).reduce(
-            (s, r) => s + (Number(r.quantity) || 0),
-            0,
+          const chunkSize = 20;
+          for (let i = 0; i < input.lines.length; i += chunkSize) {
+            const slice = input.lines.slice(i, i + chunkSize);
+            await Promise.all(
+              slice.map(async (line) => {
+                const { error } = await supabase
+                  .from("order_items")
+                  .update({ qty_received: line.qtyReceived } as never)
+                  .eq("id", line.itemId);
+                if (error) throw error;
+              }),
+            );
+          }
+
+          if (!alreadyPosted) {
+          for (const line of input.lines) {
+            const deduct = line.qtyReceived;
+            if (deduct <= 0 || !line.productSlug) continue;
+
+            const { data: product } = await supabase
+              .from("products")
+              .select("id, stock_quantity, unit, unit_2")
+              .eq("slug", line.productSlug)
+              .maybeSingle();
+
+            if (!product) continue;
+            const productId = (product as { id: string }).id;
+            const unitLabel =
+              String(line.unit || "").trim() ||
+              String((product as { unit: string | null }).unit || "").trim() ||
+              "cái";
+            const unitKey = toStockUnitKey(unitLabel);
+
+            const withUnit = await supabase
+              .from("stock_on_hand" as never)
+              .select("id, quantity, unit_key")
+              .eq("warehouse_id", input.sourceWarehouseId)
+              .eq("product_id", productId)
+              .eq("unit_key", unitKey)
+              .maybeSingle();
+
+            let stock = withUnit.data as {
+              id: string;
+              quantity: number;
+              unit_key?: string;
+            } | null;
+            const stockErr = withUnit.error;
+
+            if (
+              (stockErr && /unit_key|column/i.test(stockErr.message || "")) ||
+              (!stock && !stockErr)
+            ) {
+              const fb = await supabase
+                .from("stock_on_hand" as never)
+                .select("id, quantity")
+                .eq("warehouse_id", input.sourceWarehouseId)
+                .eq("product_id", productId)
+                .limit(1)
+                .maybeSingle();
+              if (!fb.error) {
+                stock = fb.data as { id: string; quantity: number } | null;
+              }
+            }
+
+            const current = stock?.quantity ?? 0;
+            const next = Math.max(0, current - deduct);
+
+            if (stock) {
+              const { error } = await supabase
+                .from("stock_on_hand" as never)
+                .update({
+                  quantity: next,
+                  updated_at: new Date().toISOString(),
+                } as never)
+                .eq("id", stock.id);
+              if (error) throw error;
+            } else {
+              const { error } = await supabase.from("stock_on_hand" as never).insert({
+                warehouse_id: input.sourceWarehouseId,
+                product_id: productId,
+                quantity: 0,
+                unit: unitLabel,
+                unit_key: unitKey,
+              } as never);
+              if (error && /unit_key|column/i.test(error.message || "")) {
+                const fb = await supabase.from("stock_on_hand" as never).insert({
+                  warehouse_id: input.sourceWarehouseId,
+                  product_id: productId,
+                  quantity: 0,
+                } as never);
+                if (fb.error) throw fb.error;
+              } else if (error) {
+                throw error;
+              }
+            }
+
+            const { data: wh } = await supabase
+              .from("warehouses" as never)
+              .select("code")
+              .eq("id", input.sourceWarehouseId)
+              .maybeSingle();
+            if ((wh as { code: string } | null)?.code === "Q7") {
+              const { data: allUnits } = await supabase
+                .from("stock_on_hand" as never)
+                .select("quantity")
+                .eq("warehouse_id", input.sourceWarehouseId)
+                .eq("product_id", productId);
+              const sum = ((allUnits as { quantity: number }[] | null) ?? []).reduce(
+                (s, r) => s + (Number(r.quantity) || 0),
+                0,
+              );
+              await supabase
+                .from("products")
+                .update({ stock_quantity: Math.max(0, sum) } as never)
+                .eq("id", productId);
+            }
+          }
+          }
+
+          const { error } = await supabase
+            .from("orders")
+            .update({
+              status: "completed",
+              notes: "Đã xác nhận nhận hàng (port GAS xacNhanNhanHang)",
+            } as never)
+            .eq("id", input.orderId);
+          if (error) throw error;
+
+          void loadOrderTelegramCtx(input.orderId).then((ctx) =>
+            notifyWarehouseEvent({
+              event: "order_received",
+              ...ctx,
+              extra: alreadyPosted
+                ? `Đã nhận ${input.lines.length} dòng (tồn trừ lúc tạo đơn)`
+                : `Trừ tồn theo ${input.lines.length} dòng nhận`,
+            }),
           );
-          await supabase
-            .from("products")
-            .update({ stock_quantity: Math.max(0, sum) } as never)
-            .eq("id", productId);
-        }
-      }
-      }
-
-      const { error } = await supabase
-        .from("orders")
-        .update({
-          status: "completed",
-          notes: "Đã xác nhận nhận hàng (port GAS xacNhanNhanHang)",
-        } as never)
-        .eq("id", input.orderId);
-      if (error) throw error;
-
-      const ctx = await loadOrderTelegramCtx(input.orderId);
-      void notifyWarehouseEvent({
-        event: "order_received",
-        ...ctx,
-      extra: alreadyPosted
-        ? `Đã nhận ${input.lines.length} dòng (tồn trừ lúc tạo đơn)`
-        : `Trừ tồn theo ${input.lines.length} dòng nhận`,
-      });
+        })(),
+        30_000,
+        "Xác nhận nhận hàng quá lâu. Kiểm tra mạng rồi thử lại.",
+      );
     },
-    onSuccess: async () => {
-      await invalidate();
+    retry: 0,
+    onSuccess: () => {
+      void invalidate();
     },
   });
 
