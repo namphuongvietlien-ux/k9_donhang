@@ -231,6 +231,44 @@ export function demoWarehouses(): Warehouse[] {
   return store().warehouses.map((w) => ({ ...w }));
 }
 
+/** Tồn Q7 giả lập + giờ upload file tồn, chỉ dùng với phonePackDemo. */
+export const DEMO_Q7_STOCK_UPLOADED_AT = "2026-12-28T01:15:00.000Z";
+
+export function demoQ7Stock() {
+  return [
+    {
+      productId: "demo-p-sp001",
+      productName: "Thức ăn demo SP001",
+      productSlug: "SP001",
+      barcode: "8931110000011",
+      barcode2: null as string | null,
+      quantity: 18,
+      unit: "Gói",
+      unitKey: "goi",
+      productUnit: "Gói",
+      productUnit2: null as string | null,
+      warehouseId: WH_Q7.id,
+      source: "stock_on_hand" as const,
+      updatedAt: DEMO_Q7_STOCK_UPLOADED_AT,
+    },
+    {
+      productId: "demo-p-sp002",
+      productName: "Thuốc demo SP002",
+      productSlug: "SP002",
+      barcode: "8932220000022",
+      barcode2: null as string | null,
+      quantity: 7,
+      unit: "Hộp",
+      unitKey: "hop",
+      productUnit: "Hộp",
+      productUnit2: null as string | null,
+      warehouseId: WH_Q7.id,
+      source: "stock_on_hand" as const,
+      updatedAt: DEMO_Q7_STOCK_UPLOADED_AT,
+    },
+  ];
+}
+
 function cloneOrder(o: WarehouseOrder): WarehouseOrder {
   return {
     ...o,
