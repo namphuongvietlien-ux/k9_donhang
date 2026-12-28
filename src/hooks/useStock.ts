@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useProducts } from "@/hooks/useProducts";
+import { demoQ7Stock, isPhonePackDemo } from "@/lib/phonePackDemo";
 import { normalizeOrderCodeText } from "@/lib/packingWindows";
 import {
   normalizeStockCompositeKey,
@@ -487,14 +488,7 @@ export function useStock(warehouseId?: string | null, enabled = true) {
     staleTime: 30_000,
     retry: 1,
     queryFn: () => {
-      if (typeof window !== "undefined") {
-        const host = window.location.hostname;
-        const demo =
-          import.meta.env.DEV &&
-          (host === "localhost" || host === "127.0.0.1") &&
-          new URLSearchParams(window.location.search).get("phonePackDemo") === "1";
-        if (demo) return Promise.resolve([]);
-      }
+      if (isPhonePackDemo()) return Promise.resolve(demoQ7Stock());
       return loadStockForWarehouse(warehouseId!, products as any);
     },
   });

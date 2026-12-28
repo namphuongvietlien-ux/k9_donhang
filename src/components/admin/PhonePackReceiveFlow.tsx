@@ -8,9 +8,11 @@ import {
   type WarehouseOrderItem,
 } from "@/hooks/useWarehouseOrders";
 import { useProducts, type Product } from "@/hooks/useProducts";
+import { usePackingSourceWarehouse, useStock } from "@/hooks/useStock";
 import { useStoreScope } from "@/hooks/useStoreScope";
 import { resolveCatalogScan } from "@/lib/catalogSearch";
 import { normalizeOrderCodeText } from "@/lib/packingWindows";
+import { phoneDisplayStt } from "@/lib/phoneLineStt";
 import { warehouseShortLabel } from "@/lib/warehouseMeta";
 import { WAREHOUSE_STATUS_LABELS } from "@/lib/warehouseOrders";
 import { saveProductUnitBarcode } from "@/lib/saveProductUnit";
@@ -51,6 +53,48 @@ function packedQty(it: WarehouseOrderItem, draft: Record<string, number>) {
 function receivedQty(it: WarehouseOrderItem, draft: Record<string, number>) {
   if (draft[it.id] != null) return draft[it.id];
   return it.qty_received == null ? 0 : Number(it.qty_received) || 0;
+}
+
+function formatStockUploadAt(iso: string | null | undefined) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value || "";
+  return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
+}
+
+function PhoneLineMeta({
+  stt,
+  stockQty,
+  stockLoading,
+  uploadedAt,
+  testId,
+}: {
+  stt: number | null;
+  stockQty: number | null;
+  stockLoading: boolean;
+  uploadedAt: string | null;
+  testId: string;
+}) {
+  const stockLabel =
+    stockQty != null ? String(stockQty) : stockLoading ? "…" : "—";
+  return (
+    <span
+      className="text-[10px] leading-tight text-muted-foreground"
+      data-testid={testId}
+    >
+      STT {stt ?? "—"} · tồn Q7 {stockLabel} · {formatStockUploadAt(uploadedAt)}
+    </span>
+  );
 }
 
 function lineMatches(it: WarehouseOrderItem, code: string) {
@@ -135,6 +179,12 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
   } = useWarehouseOrder(orderId);
   const { savePacking, addItem, confirmReceive } = useWarehouseOrderMutations();
   const { products, refreshProducts } = useProducts();
+  const { data: q7Warehouse } = usePackingSourceWarehouse();
+  const {
+    getQty,
+    loading: stockLoading,
+    latestUpdatedAt,
+  } = useStock(q7Warehouse?.id || null, !!orderId);
   const { toast } = useToast();
 
   const [scan, setScan] = useState("");
@@ -897,6 +947,22 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
             <div className="font-mono text-xs text-muted-foreground">
               {active.product_slug} · {active.unit || "—"} · MV {active.barcode || "—"}
             </div>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <PhoneLineMeta
+                stt={phoneDisplayStt(mode, order.order_items, active.id)}
+                stockQty={
+                  getQty(active.product_slug, active.unit) ??
+                  getQty(active.barcode, active.unit)
+                }
+                stockLoading={stockLoading}
+                uploadedAt={latestUpdatedAt}
+                testId="phone-active-line-meta"
+              />
+              <span className="text-[10px] tabular-nums text-muted-foreground">
+                đặt {orderedQty(active)} · soạn {packedQty(active, packed)}
+                {mode === "receive" ? ` · nhận ${receivedQty(active, received)}` : ""}
+              </span>
+            </div>
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-lg bg-white p-2">
@@ -1100,12 +1166,23 @@ export default function PhonePackReceiveFlow({ mode }: { mode: Mode }) {
             >
               <div className="flex justify-between gap-2">
                 <span className="font-mono font-medium">{it.product_slug}</span>
+              </div>
+              <div className="text-xs text-muted-foreground">{it.product_name}</div>
+              <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                <PhoneLineMeta
+                  stt={phoneDisplayStt(mode, order.order_items, it.id)}
+                  stockQty={
+                    getQty(it.product_slug, it.unit) ?? getQty(it.barcode, it.unit)
+                  }
+                  stockLoading={stockLoading}
+                  uploadedAt={latestUpdatedAt}
+                  testId={`phone-line-meta-${it.product_slug}`}
+                />
                 <span className="tabular-nums text-muted-foreground">
                   đặt {orderedQty(it)} · soạn {packedQty(it, packed)}
                   {mode === "receive" ? ` · nhận ${receivedQty(it, received)}` : ""}
                 </span>
               </div>
-              <div className="text-xs text-muted-foreground">{it.product_name}</div>
             </button>
           );
         })}
