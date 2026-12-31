@@ -20,8 +20,9 @@ import {
 import { generateSlug } from "@/lib/slug";
 import { normalizeOrderCodeText } from "@/lib/packingWindows";
 import {
+  isMisaNonStoreWarehouse,
   isMisaWarehouseRowName,
-  resolveMisaStoreCode,
+  resolveMisaStockWarehouseCode,
 } from "@/lib/warehouseMeta";
 
 export type CatalogStockImportMode = "catalogFast" | "stockQ7";
@@ -67,6 +68,7 @@ export interface ParsedCatalogStockImport {
   skippedEmpty: number;
   skippedTotals: number;
   skippedUnknownStore: number;
+  skippedNonStoreWarehouse: number;
   warehouseCounts: Record<string, number>;
   /** Thông tin để debug khi file đọc ra 0 dòng */
   diagnostics: CatalogStockDiagnostics;
@@ -270,6 +272,7 @@ export function parseCatalogStockMatrix(
   let skippedEmpty = 0;
   let skippedTotals = 0;
   let skippedUnknownStore = 0;
+  let skippedNonStoreWarehouse = 0;
   let newProductCount = 0;
   let withStockCount = 0;
   const warehouseCounts: Record<string, number> = {};
@@ -335,10 +338,16 @@ export function parseCatalogStockMatrix(
     }
 
     if (layout === "misaSummary") {
-      const storeHint = khoRaw || (isMisaWarehouseRowName(tenHang) ? tenHang : "");
-      const warehouseCode = resolveMisaStoreCode(storeHint);
+      const warehouseRow = isMisaWarehouseRowName(tenHang);
+      const storeHint = khoRaw || (warehouseRow ? tenHang : "");
+      if (warehouseRow && (isMisaNonStoreWarehouse(tenHang) || isMisaNonStoreWarehouse(khoRaw))) {
+        skippedNonStoreWarehouse++;
+        noteSkip(i + 1, `Bỏ kho phụ "${tenHang || khoRaw}" — không cộng vào tồn cửa hàng`);
+        continue;
+      }
+      const warehouseCode = resolveMisaStockWarehouseCode(tenHang, khoRaw);
       if (!storeHint) {
-        if (tenHang && !isMisaWarehouseRowName(tenHang)) lastProductName = tenHang;
+        if (tenHang && !warehouseRow) lastProductName = tenHang;
         skippedTotals++;
         continue;
       }
@@ -412,7 +421,7 @@ export function parseCatalogStockMatrix(
       tyLeQuyDoi,
       tonKho,
       khoRaw,
-      warehouseCode: resolveMisaStoreCode(khoRaw),
+      warehouseCode: resolveMisaStockWarehouseCode(tenHang, khoRaw),
       productSlug: slug,
       errorNote,
       willCreate,
@@ -462,6 +471,7 @@ export function parseCatalogStockMatrix(
     skippedEmpty,
     skippedTotals,
     skippedUnknownStore,
+    skippedNonStoreWarehouse,
     warehouseCounts,
     diagnostics: {
       headerRowNumber: headerIndex + 1,

@@ -43,6 +43,7 @@ export function useProductGifts() {
       const first = await supabase
         .from("product_gifts" as never)
         .select(GIFT_SELECT)
+        .eq("is_active", true)
         .order("created_at", { ascending: false });
       let data = first.data;
       let error = first.error;
@@ -50,6 +51,7 @@ export function useProductGifts() {
         const retry = await supabase
           .from("product_gifts" as never)
           .select(GIFT_SELECT_BASIC)
+          .eq("is_active", true)
           .order("created_at", { ascending: false });
         data = retry.data;
         error = retry.error;
@@ -92,8 +94,35 @@ export function useProductGifts() {
 
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      const { error } = await supabase.from("product_gifts" as never).delete().eq("id", id);
+      // Không DELETE: order_items.gift_rule_id SET NULL sẽ đụng phiếu đã khóa.
+      // Tắt quy tắc bất kỳ lúc nào, kể cả hết hạn / hết SL tặng.
+      const { data: existing, error: loadErr } = await supabase
+        .from("product_gifts" as never)
+        .select("id, main_product_id")
+        .eq("id", id)
+        .maybeSingle();
+      if (loadErr) throw loadErr;
+      const { error } = await supabase
+        .from("product_gifts" as never)
+        .update({ is_active: false } as never)
+        .eq("id", id);
       if (error) throw error;
+      const mainId = (existing as { main_product_id?: string } | null)?.main_product_id;
+      if (mainId) {
+        const { data: remaining, error: remainErr } = await supabase
+          .from("product_gifts" as never)
+          .select("id")
+          .eq("main_product_id", mainId)
+          .eq("is_active", true)
+          .limit(1);
+        if (remainErr) throw remainErr;
+        if (!remaining?.length) {
+          await supabase
+            .from("products")
+            .update({ has_gift: false } as never)
+            .eq("id", mainId);
+        }
+      }
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["product-gifts"] }),
   });
