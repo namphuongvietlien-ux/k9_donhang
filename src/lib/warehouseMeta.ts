@@ -132,20 +132,41 @@ function foldStoreKey(value?: string | null): string {
 
 /** Tên dòng con trên file MISA TỔNG HỢP TỒN KHO (không phải tên SP). */
 export function isMisaWarehouseRowName(name?: string | null): boolean {
+  const raw = String(name || "").trim();
+  const n = foldStoreKey(raw);
+  if (!n) return false;
+  // "Kho …" — không dùng startsWith("kho") vì "Khớp mõm" cũng fold thành khop…
+  if (/^kho\s/i.test(raw)) return true;
+  if (n.startsWith("khodiadiem") || n.startsWith("khotmdt") || n.startsWith("khokk")) {
+    return true;
+  }
+  if (n.startsWith("diadiemkinhdoanh") || n.startsWith("tongcongty")) return true;
+  return n in STORE_DISPLAY_LABELS;
+}
+
+/**
+ * Kho phụ nằm dưới cửa hàng Q7 trên file MISA (TMĐT, KK, Tổng công ty…).
+ * Cột Cửa hàng vẫn ghi "Địa điểm kinh doanh Q7" nên không được cộng vào tồn Q7.
+ */
+export function isMisaNonStoreWarehouse(name?: string | null): boolean {
   const n = foldStoreKey(name);
   if (!n) return false;
-  if (n.startsWith("khodiadiem") || n.startsWith("diadiemkinhdoanh")) return true;
-  if (n.startsWith("khoq") && n.length <= 8) return true;
-  return n in STORE_DISPLAY_LABELS || n.startsWith("tongcongty");
+  if (n.includes("tmdt") || n.includes("thuongmaidientu")) return true;
+  if (n.includes("tongcong")) return true;
+  if (n === "kk" || n === "khokk" || n.startsWith("khokk")) return true;
+  if (isMisaWarehouseRowName(name) && !resolveMisaStoreCode(name)) return true;
+  return false;
 }
 
 /**
  * Map cột "Cửa hàng" / "Kho Địa điểm kinh doanh …" → warehouses.code.
- * "Tổng công ty" và chuỗi không nhận ra → null (bỏ, không ghi tồn).
+ * "Tổng công ty", kho TMĐT/KK và chuỗi không nhận ra → null (bỏ, không ghi tồn).
  */
 export function resolveMisaStoreCode(raw?: string | null): string | null {
   const n = foldStoreKey(raw);
   if (!n || n.includes("tongcong")) return null;
+  if (n.includes("tmdt") || n.includes("thuongmaidientu")) return null;
+  if (n === "kk" || n === "khokk" || n.startsWith("khokk")) return null;
 
   if (n.includes("q4m") || n.includes("q4moi") || n.includes("vinhhoi")) return "Q4_275";
   if (n.includes("q4c") || n.includes("q4cu")) return "Q4_178";
@@ -164,4 +185,20 @@ export function resolveMisaStoreCode(raw?: string | null): string | null {
   if (n.includes("q8")) return "Q8";
   if (n.includes("q7")) return "Q7";
   return null;
+}
+
+/**
+ * Chọn mã kho cho 1 dòng MISA.
+ * Ưu tiên tên kho ở cột Tên hàng hóa; kho phụ dưới Q7 bị bỏ dù Cửa hàng = Q7.
+ */
+export function resolveMisaStockWarehouseCode(
+  warehouseName?: string | null,
+  storeName?: string | null,
+): string | null {
+  if (isMisaNonStoreWarehouse(storeName)) return null;
+  if (isMisaWarehouseRowName(warehouseName)) {
+    if (isMisaNonStoreWarehouse(warehouseName)) return null;
+    return resolveMisaStoreCode(warehouseName);
+  }
+  return resolveMisaStoreCode(storeName);
 }

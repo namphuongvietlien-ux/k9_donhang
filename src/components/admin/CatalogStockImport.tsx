@@ -309,8 +309,9 @@ export default function CatalogStockImport({
             <>
               Kéo file <strong>TỔNG HỢP TỒN KHO</strong> (MISA): đọc{" "}
               <strong>Cuối kỳ</strong> theo từng <strong>Cửa hàng</strong>, bỏ
-              dòng tổng và Tổng công ty. Hoặc file tồn kho 1 kho (Mã hàng, Mã
-              vạch, Tên hàng, ĐVT, Tồn kho) → chọn kho ghi tồn sau khi đọc file.
+              dòng tổng, Tổng công ty và kho phụ dưới Q7 (TMĐT, KK). Hoặc file
+              tồn kho 1 kho (Mã hàng, Mã vạch, Tên hàng, ĐVT, Tồn kho) → chọn
+              kho ghi tồn sau khi đọc file.
             </>
           ) : (
             <>
@@ -507,6 +508,11 @@ export default function CatalogStockImport({
               {misa && parsed.skippedTotals > 0 && (
                 <Badge variant="outline">Bỏ {parsed.skippedTotals} dòng tổng</Badge>
               )}
+              {parsed.skippedNonStoreWarehouse > 0 && (
+                <Badge variant="outline" className="border-amber-400 text-amber-800">
+                  Bỏ {parsed.skippedNonStoreWarehouse} dòng kho phụ (TMĐT, KK…)
+                </Badge>
+              )}
               {parsed.skippedUnknownStore > 0 && (
                 <Badge variant="outline" className="border-amber-400 text-amber-800">
                   Bỏ {parsed.skippedUnknownStore} dòng không nhận ra cửa hàng
@@ -560,7 +566,8 @@ export default function CatalogStockImport({
                   <div>
                     Bỏ qua: {parsed.skippedJunk} dòng tổng công ty / tiêu đề lặp ·{" "}
                     {parsed.skippedEmpty} dòng trống mã · {parsed.skippedTotals} dòng tổng
-                    (không có cửa hàng) · {parsed.skippedUnknownStore} dòng không nhận ra cửa hàng
+                    (không có cửa hàng) · {parsed.skippedNonStoreWarehouse} dòng kho phụ
+                    (TMĐT, KK…) · {parsed.skippedUnknownStore} dòng không nhận ra cửa hàng
                     · {parsed.lines.length} dòng đọc được nhưng lỗi
                   </div>
                   {parsed.diagnostics.unknownStores.length > 0 && (
